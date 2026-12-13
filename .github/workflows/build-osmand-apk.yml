@@ -1,6 +1,12 @@
 name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-osmand-apk.yml'
+      - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
+      - 'location-manager-icon.png'
 permissions:
   contents: read
 jobs:
