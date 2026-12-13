@@ -919,6 +919,37 @@ jobs:
           assert n==1
           p.write_text(s)
           PYCODE
+      - name: Apply Build 14.4 persistent viewing zoom
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
+          s=p.read_text().replace('OsmAnd Location Manager 14.3','OsmAnd Location Manager 14.4').replace('OsmAnd Location Manager — Build 14.3','OsmAnd Location Manager — Build 14.4')
+          old='val zoom = (if (json != null) json.optInt("zoom", 17) else numericExtra("zoom")?.toInt() ?: 17).coerceIn(1, 22)'
+          assert s.count(old)==1
+          s=s.replace(old,'val zoom = getSharedPreferences("location_view", MODE_PRIVATE).getInt("zoom", 14).coerceIn(1, 22)')
+          old='panel.addView(clear)'
+          assert s.count(old)==1
+          s=s.replace(old,old+'''
+                      val settings = getSharedPreferences("location_view", MODE_PRIVATE)
+                      val zoomLabel = android.widget.TextView(this)
+                      zoomLabel.text = "Viewing zoom: " + settings.getInt("zoom", 14)
+                      panel.addView(zoomLabel)
+                      val zoomBar = android.widget.SeekBar(this)
+                      zoomBar.max = 21
+                      zoomBar.progress = settings.getInt("zoom", 14).coerceIn(1, 22) - 1
+                      zoomBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                              zoomLabel.text = "Viewing zoom: " + (progress + 1)
+                              if (fromUser) settings.edit().putInt("zoom", progress + 1).apply()
+                          }
+                          override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                          override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+                      })
+                      panel.addView(zoomBar)
+          ''')
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -984,6 +1015,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.3-verified-signing
+          name: osmand-location-manager-build-14.4-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
