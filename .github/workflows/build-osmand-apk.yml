@@ -613,6 +613,79 @@ jobs:
           activity.write_text(a)
           print('Build 12.6 diagnostic instrumentation applied')
           PYCODE
+      - name: Apply Build 13.0 temporary location layer
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
+          s = p.read_text()
+          needle = '    override fun onCreate(savedInstanceState: Bundle?) {'
+          assert s.count(needle) == 1
+          feature = r'''
+              private var temporaryGeneration = 0
+              private val temporaryLayer = "temporary_location_view"
+              private fun temporaryLocation(incoming: Intent, clear: Boolean) {
+                  val lat = incoming.getStringExtra("lat")?.toDoubleOrNull()
+                  val lon = incoming.getStringExtra("lon")?.toDoubleOrNull()
+                  val address = incoming.getStringExtra("address") ?: "Selected address"
+                  val zoom = (incoming.getStringExtra("zoom")?.toIntOrNull() ?: 17).coerceIn(1, 22)
+                  if (!clear && (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0)) {
+                      routeDiag("temporary location invalid coordinates")
+                      Toast.makeText(this, "Invalid temporary location", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val generation = ++temporaryGeneration
+                  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                  fun apply(attempt: Int) {
+                      if (generation != temporaryGeneration || isFinishing || isDestroyed) return
+                      val aidl = mAidlHelper
+                      if (aidl == null || !aidl.isTaskerServiceConnected()) {
+                          if (attempt < 30) handler.postDelayed({ apply(attempt + 1) }, 500L)
+                          else {
+                              routeDiag("temporary location service timeout")
+                              Toast.makeText(this, "OsmAnd service unavailable", Toast.LENGTH_LONG).show()
+                          }
+                          return
+                      }
+                      try {
+                          val removed = aidl.removeMapLayer(temporaryLayer)
+                          routeDiag("temporary location remove layer=" + removed)
+                          if (!clear) {
+                              check(aidl.addMapLayer(temporaryLayer, "Selected address", 6f, null, false)) { "Cannot create temporary layer" }
+                              check(aidl.addMapPoint(temporaryLayer, "selected_address", "", address,
+                                  address, android.graphics.Color.RED, ALatLon(lat!!, lon!!),
+                                  listOf(address), emptyMap<String, String>())) { "Cannot add temporary point" }
+                          }
+                          aidl.refreshMap()
+                          routeDiag("temporary location completed clear=" + clear + " removed=" + removed)
+                          returnToOsmandMap()
+                          if (!clear) handler.postDelayed({
+                              if (generation == temporaryGeneration && !isDestroyed) {
+                                  val centered = mAidlHelper?.setMapLocation(lat!!, lon!!, zoom, 0f, true)
+                                  routeDiag("temporary location center=" + centered)
+                                  mAidlHelper?.refreshMap()
+                              }
+                          }, 1200L)
+                      } catch (e: Exception) {
+                          routeDiag("temporary location failure=" + e.message)
+                          Toast.makeText(this, "Temporary location failed: " + e.message, Toast.LENGTH_LONG).show()
+                      }
+                  }
+                  apply(0)
+              }
+
+          '''
+          s = s.replace(needle, feature + needle, 1)
+          needle = '        if (!command.isNullOrEmpty()) {'
+          assert s.count(needle) == 1
+          s = s.replace(needle, '''        if (command == "show_location" || command == "clear_location") {
+                      temporaryLocation(incoming, command == "clear_location")
+                      return
+                  }
+          ''' + needle, 1)
+          p.write_text(s)
+          print('Build 13.0 temporary location patch applied')
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
