@@ -1002,6 +1002,97 @@ jobs:
           '''+needle)
           p.write_text(s)
           PYCODE
+      - name: Apply Build 14.6 automatic display position lifecycle
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo')
+          (root/'DisplayPositionSession.java').write_text('''
+          package main.java.net.osmand.osmandapidemo;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import net.osmand.aidlapi.IOsmAndAidlInterface;
+          import net.osmand.aidlapi.customization.PreferenceParams;
+          public final class DisplayPositionSession {
+              private static PreferenceParams params() {
+                  PreferenceParams p = new PreferenceParams("position_placement_on_map");
+                  p.setAppModeKey("car");
+                  return p;
+              }
+              private static String read(IOsmAndAidlInterface api) throws Exception {
+                  PreferenceParams p = params();
+                  if (!api.getPreference(p)) throw new IllegalStateException("Display position read failed");
+                  String v = p.getValue();
+                  if (!"0".equals(v) && !"1".equals(v) && !"2".equals(v)) throw new IllegalStateException("Unknown display position: " + v);
+                  return v;
+              }
+              private static boolean write(IOsmAndAidlInterface api, String v) throws Exception {
+                  PreferenceParams p = params();
+                  p.setValue(v);
+                  return api.setPreference(p) && v.equals(read(api));
+              }
+              private static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("location_view", Context.MODE_PRIVATE);
+              }
+              public static synchronized boolean center(Context c, IOsmAndAidlInterface api) throws Exception {
+                  SharedPreferences p = prefs(c);
+                  String current = read(api);
+                  if (!p.contains("original_car_position") && !p.edit().putString("original_car_position", current).commit()) return false;
+                  return "1".equals(current) || write(api, "1");
+              }
+              public static synchronized boolean restore(Context c, IOsmAndAidlInterface api) throws Exception {
+                  SharedPreferences p = prefs(c);
+                  String original = p.getString("original_car_position", null);
+                  if (original == null) return true;
+                  if (!original.equals(read(api)) && !write(api, original)) return false;
+                  return p.edit().remove("original_car_position").commit();
+              }
+          }
+          ''')
+          p=root/'OsmAndAidlHelper.java'
+          s=p.read_text()
+          needle='public String diagnoseDisplayPosition(String value) {'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''public boolean centerLocationDisplay(android.content.Context context) throws Exception {
+              return mIOsmAndAidlInterface != null && DisplayPositionSession.center(context, mIOsmAndAidlInterface);
+          }
+          public boolean restoreLocationDisplay(android.content.Context context) throws Exception {
+              return mIOsmAndAidlInterface != null && DisplayPositionSession.restore(context, mIOsmAndAidlInterface);
+          }
+          '''+needle)
+          p.write_text(s)
+          p=root/'MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.5','OsmAnd Location Manager 14.6').replace('OsmAnd Location Manager — Build 14.5','OsmAnd Location Manager — Build 14.6')
+          needle='routeDiag("temporary location remove layer=" + removed)'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'''
+                          if (clear) {
+                              check(aidl.restoreLocationDisplay(this)) { "Cannot restore display position" }
+                          } else {
+                              check(aidl.centerLocationDisplay(this)) { "Cannot center display position" }
+                          }
+          ''')
+          needle='routeDiag("temporary location failure=" + e.message)'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''if (!clear) {
+                              try { aidl.removeMapLayer(temporaryLayer) } catch (ignored: Exception) {}
+                              try { aidl.restoreLocationDisplay(this) } catch (ignored: Exception) {}
+                              try { aidl.refreshMap() } catch (ignored: Exception) {}
+                          }
+                          '''+needle)
+          p.write_text(s)
+          p=root/'SilentMarkerClearReceiver.java'
+          s=p.read_text()
+          needle='boolean removed = api.removeMapLayer(new RemoveMapLayerParams("temporary_location_view"));'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''boolean removed = false;
+                              try { removed = api.removeMapLayer(new RemoveMapLayerParams("temporary_location_view")); }
+                              finally {
+                                  boolean restored = DisplayPositionSession.restore(app, api);
+                                  Log.i("LocationManager", "display position restored=" + restored);
+                              }''')
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1067,6 +1158,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.5-verified-signing
+          name: osmand-location-manager-build-14.6-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
