@@ -781,6 +781,35 @@ jobs:
               m=re.sub(r'android:roundIcon="[^"]+"','android:roundIcon="@drawable/location_manager_icon"',m,count=1)
           manifest.write_text(m)
           PYCODE
+      - name: Optimize Build 14.1 APK
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app')
+          p=root/'src/main/java/net/osmand/osmandapidemo/MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.0','OsmAnd Location Manager 14.1').replace('OsmAnd Location Manager — Build 14.0','OsmAnd Location Manager — Build 14.1')
+          p.write_text(s)
+          g=root/'build.gradle'
+          if not g.exists(): g=root/'build.gradle.kts'
+          assert g.exists(), 'Missing app Gradle file'
+          kotlin=g.suffix=='.kts'
+          # Configure after existing build types, preserving the debug signing configuration.
+          with g.open('a') as f:
+              if kotlin:
+                  f.write('\nandroid { buildTypes { getByName("debug") { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "location-keep.pro") } } }\n')
+              else:
+                  f.write('\nandroid { buildTypes { debug { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "location-keep.pro" } } }\n')
+          (root/'location-keep.pro').write_text('''
+          # Preserve Binder/Parcelable interoperability with OsmAnd.
+          -keep class net.osmand.aidl.** { *; }
+          -keep class net.osmand.aidlapi.** { *; }
+          -keep class ** implements android.os.IInterface { *; }
+          -keepclassmembers class * implements android.os.Parcelable {
+              public static final android.os.Parcelable$Creator CREATOR;
+          }
+          -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+          ''')
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -814,6 +843,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.0
+          name: osmand-location-manager-build-14.1
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
