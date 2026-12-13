@@ -906,6 +906,17 @@ jobs:
           </application>''')
           manifest.write_text(m)
           PYCODE
+      - name: Apply Build 14.3 activity lifecycle fix
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
+          s=p.read_text().replace('OsmAnd Location Manager 14.2','OsmAnd Location Manager 14.3').replace('OsmAnd Location Manager — Build 14.2','OsmAnd Location Manager — Build 14.3')
+          needle='                                  mAidlHelper?.refreshMap()'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'\n                                  if (incoming.action == taskerRouteAction && centered == true) finish()',1)
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -964,13 +975,13 @@ jobs:
           for apk in "${apks[@]}"; do
             report=$("$signer" verify --print-certs "$apk")
             echo "$report"
-            digests=$(printf '%s\n' "$report" | sed -nE 's/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest: ([[:xdigit:]]{64})$/\5/p' | tr '[:upper:]' '[:lower:]' | sort -u)
+            digests=$(printf '%s\n' "$report" | sed -nE 's/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest: ([[:xdigit:]]{64})$/\4/p' | tr '[:upper:]' '[:lower:]' | sort -u)
             test "$digests" = "$expected" || { echo "::error::APK signing certificate mismatch or unrecognized output"; exit 1; }
             echo "Verified permanent APK certificate: $digests"
           done
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.2-verified-signing
+          name: osmand-location-manager-build-14.3-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
