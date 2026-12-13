@@ -964,9 +964,9 @@ jobs:
           for apk in "${apks[@]}"; do
             report=$("$signer" verify --print-certs "$apk")
             echo "$report"
-            actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-            test "$actual" = "$expected" || { echo "::error::APK signing certificate mismatch"; exit 1; }
-            test "$(printf '%s\n' "$report" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')" = 1
+            digests=$(printf '%s\n' "$report" | sed -nE 's/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest: ([[:xdigit:]]{64})$/\5/p' | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$digests" = "$expected" || { echo "::error::APK signing certificate mismatch or unrecognized output"; exit 1; }
+            echo "Verified permanent APK certificate: $digests"
           done
       - name: Upload APK
         uses: actions/upload-artifact@v4
