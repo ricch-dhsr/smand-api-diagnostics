@@ -950,6 +950,58 @@ jobs:
           ''')
           p.write_text(s)
           PYCODE
+      - name: Apply Build 14.5 display position diagnostics
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo')
+          p=root/'MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.4','OsmAnd Location Manager 14.5').replace('OsmAnd Location Manager — Build 14.4','OsmAnd Location Manager — Build 14.5')
+          needle='panel.addView(zoomBar)'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'''
+                      val result = android.widget.TextView(this)
+                      result.text = "Display position diagnostics (Car profile)"
+                      panel.addView(result)
+                      for ((label, value) in listOf("Read current position" to "", "Set Automatic" to "0", "Set Center" to "1", "Set Bottom" to "2")) {
+                          val button = android.widget.Button(this)
+                          button.text = label
+                          button.setOnClickListener {
+                              val message = mAidlHelper?.diagnoseDisplayPosition(value) ?: "AIDL helper unavailable"
+                              result.text = message
+                              routeDiag(message)
+                          }
+                          panel.addView(button)
+                      }
+          ''')
+          p.write_text(s)
+          p=root/'OsmAndAidlHelper.java'
+          s=p.read_text()
+          needle='public boolean refreshMap() {'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''public String diagnoseDisplayPosition(String value) {
+              if (mIOsmAndAidlInterface == null) return "AIDL disconnected";
+              try {
+                  net.osmand.aidlapi.customization.PreferenceParams before = new net.osmand.aidlapi.customization.PreferenceParams("position_placement_on_map");
+                  before.setAppModeKey("car");
+                  boolean read = mIOsmAndAidlInterface.getPreference(before);
+                  String report = "Read=" + read + " value=" + before.getValue();
+                  if (value.isEmpty() || !read || !("0".equals(before.getValue()) || "1".equals(before.getValue()) || "2".equals(before.getValue()))) return report;
+                  net.osmand.aidlapi.customization.PreferenceParams change = new net.osmand.aidlapi.customization.PreferenceParams("position_placement_on_map");
+                  change.setAppModeKey("car");
+                  change.setValue(value);
+                  boolean written = mIOsmAndAidlInterface.setPreference(change);
+                  net.osmand.aidlapi.customization.PreferenceParams after = new net.osmand.aidlapi.customization.PreferenceParams("position_placement_on_map");
+                  after.setAppModeKey("car");
+                  boolean verified = mIOsmAndAidlInterface.getPreference(after);
+                  boolean refreshed = refreshMap();
+                  return report + " | Set=" + written + " requested=" + value + " | Readback=" + verified + " value=" + after.getValue() + " | Refresh=" + refreshed;
+              } catch (Exception e) { return "Display position error: " + e; }
+          }
+
+          '''+needle)
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1015,6 +1067,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.4-verified-signing
+          name: osmand-location-manager-build-14.5-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
