@@ -679,12 +679,18 @@ jobs:
           needle = '        if (!command.isNullOrEmpty()) {'
           assert s.count(needle) == 1
           s = s.replace(needle, '''        if (command == "show_location" || command == "clear_location") {
+                      routeDiag("Build13.1 dispatch=" + command)
+                      Toast.makeText(this, "Build 13.1: " + command, Toast.LENGTH_SHORT).show()
                       temporaryLocation(incoming, command == "clear_location")
                       return
                   }
           ''' + needle, 1)
+          needle = '        routeDiag("onCreate after AIDL helper construction");'
+          assert s.count(needle) == 1
+          s = s.replace(needle, needle + '\n        title = "OsmAnd API Demo 13.1"\n        routeDiag("Build13.1 onCreate")', 1)
+          assert s.count('temporaryLocation(incoming, command == "clear_location")') == 1
           p.write_text(s)
-          print('Build 13.0 temporary location patch applied')
+          print('Build 13.1 temporary location patch applied')
           PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -703,6 +709,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-api-demo-debug
+          name: osmand-api-demo-build-13.1
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
