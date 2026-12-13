@@ -712,23 +712,102 @@ jobs:
           p.write_text(s)
           print('Build 13.3 temporary location patch applied')
           PYCODE
+      - name: Simplify Location Manager interface
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re, shutil
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main')
+          p=root/'java/net/osmand/osmandapidemo/MainActivity.kt'
+          s=p.read_text()
+          start=s.index('    // Build 12.1:')
+          end=s.index('    private var temporaryGeneration',start)
+          old=s[start:end]
+          def extract(a,b):
+              return old[old.index(a):old.index(b)]
+          keep=extract('    private fun routeDiag(', '    private fun routePrefs(')+extract('    private fun returnToOsmandMap()', '    private var commandGeneration')
+          keep += '''
+              private val taskerRouteAction = "net.osmand.osmandapidemo.SHOW_ROUTE"
+              private fun onTaskerOsmandConnected() { routeDiag("OsmAnd connected") }
+              private fun acceptTaskerRoute(incoming: Intent?) {
+                  if (incoming?.action != taskerRouteAction) return
+                  val command = incoming.getStringExtra("command")
+                  if (command == "show_location" || command == "clear_location")
+                      temporaryLocation(incoming, command == "clear_location")
+              }
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  acceptTaskerRoute(intent)
+              }
+          '''
+          s=s[:start]+keep+s[end:]
+          s=s.replace('title = "OsmAnd API Demo 13.3"', 'title = "OsmAnd Location Manager 14.0"')
+          s=s.replace('        acceptTaskerRoute(intent)', '        acceptTaskerRoute(intent)',1)
+          needle='        routeDiag("Build13.3 onCreate")'
+          assert needle in s
+          s=s.replace(needle,needle+'''
+                  window.decorView.post {
+                      val panel = android.widget.LinearLayout(this)
+                      panel.orientation = android.widget.LinearLayout.VERTICAL
+                      panel.setPadding(32, 32, 32, 32)
+                      val status = android.widget.TextView(this)
+                      status.text = "OsmAnd Location Manager — Build 14.0"
+                      status.textSize = 22f
+                      panel.addView(status)
+                      val clear = android.widget.Button(this)
+                      clear.text = "Clear marker"
+                      clear.setOnClickListener { temporaryLocation(Intent(), true) }
+                      panel.addView(clear)
+                      setContentView(panel)
+                  }
+          ''',1)
+          p.write_text(s)
+          manifest=root/'AndroidManifest.xml'
+          m=manifest.read_text()
+          m=re.sub(r'android:label="[^"]+"', 'android:label="OsmAnd Location Manager"',m,count=1)
+          icon=Path('location-manager-icon.png')
+          if icon.exists():
+              dest=root/'res/drawable/location_manager_icon.png'
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              shutil.copyfile(icon,dest)
+              m=re.sub(r'android:icon="[^"]+"','android:icon="@drawable/location_manager_icon"',m,count=1)
+              m=re.sub(r'android:roundIcon="[^"]+"','android:roundIcon="@drawable/location_manager_icon"',m,count=1)
+          manifest.write_text(m)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Gradle dependencies
+        uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: ''
+      - name: Restore permanent debug signing key
+        env:
+          KEYSTORE: ${{ secrets.LOCATION_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::Set LOCATION_KEYSTORE_BASE64 before building"
+            exit 1
+          fi
+          mkdir -p ~/.android
+          printf '%s' "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
       - name: Build debug APK
         run: |
           cd source/osmand-api-demo-master/OsmAnd-api-sample
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleDebug; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 60)); fi
+          done
+          exit 1
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-api-demo-build-13.3
+          name: osmand-location-manager-build-14.0
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
