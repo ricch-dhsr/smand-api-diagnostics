@@ -810,6 +810,102 @@ jobs:
           -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
           ''')
           PYCODE
+      - name: Add Build 14.2 silent marker removal
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main')
+          p=root/'java/net/osmand/osmandapidemo/MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.1','OsmAnd Location Manager 14.2').replace('OsmAnd Location Manager — Build 14.1','OsmAnd Location Manager — Build 14.2')
+          assert s.count('val generation = ++temporaryGeneration') == 1
+          s=s.replace('val generation = ++temporaryGeneration','val generation = ++temporaryGeneration\n        val epoch = SilentMarkerClearReceiver.nextEpoch()',1)
+          s=s.replace('generation != temporaryGeneration || isFinishing','generation != temporaryGeneration || !SilentMarkerClearReceiver.isCurrent(epoch) || isFinishing',1)
+          s=s.replace('generation == temporaryGeneration && !isDestroyed','generation == temporaryGeneration && SilentMarkerClearReceiver.isCurrent(epoch) && !isDestroyed',1)
+          p.write_text(s)
+          helper=root/'java/net/osmand/osmandapidemo/OsmAndAidlHelper.java'
+          h=helper.read_text()
+          assert 'net.osmand.aidl.OsmandAidlServiceV2' in h
+          assert 'new RemoveMapLayerParams(id)' in h
+          (p.parent/'SilentMarkerClearReceiver.java').write_text(r'''
+          package main.java.net.osmand.osmandapidemo;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.ComponentName;
+          import android.content.ServiceConnection;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.IBinder;
+          import android.util.Log;
+          import net.osmand.aidlapi.IOsmAndAidlInterface;
+          import net.osmand.aidlapi.maplayer.RemoveMapLayerParams;
+          import java.util.concurrent.atomic.AtomicLong;
+
+          public class SilentMarkerClearReceiver extends BroadcastReceiver {
+              private static final AtomicLong EPOCH = new AtomicLong();
+              public static long nextEpoch() { return EPOCH.incrementAndGet(); }
+              public static boolean isCurrent(long epoch) { return EPOCH.get() == epoch; }
+              @Override public void onReceive(Context context, Intent intent) {
+                  if (!"net.osmand.osmandapidemo.CLEAR_LOCATION_SILENT".equals(intent.getAction())) return;
+                  final long epoch = nextEpoch();
+                  final Context app = context.getApplicationContext();
+                  final PendingResult pending = goAsync();
+                  final Handler handler = new Handler(Looper.getMainLooper());
+                  class Operation implements ServiceConnection {
+                      boolean bound, done;
+                      final Runnable timeout = () -> finish("timeout");
+                      void finish(String status) {
+                          if (done) return;
+                          done = true;
+                          handler.removeCallbacks(timeout);
+                          if (bound) {
+                              try { app.unbindService(this); } catch (Exception ignored) {}
+                          }
+                          Log.i("LocationManager", "silent clear: " + status);
+                          pending.finish();
+                      }
+                      @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                          if (done) return;
+                          if (!isCurrent(epoch)) { finish("superseded"); return; }
+                          try {
+                              IOsmAndAidlInterface api = IOsmAndAidlInterface.Stub.asInterface(binder);
+                              boolean removed = api.removeMapLayer(new RemoveMapLayerParams("temporary_location_view"));
+                              boolean refreshed = api.refreshMap();
+                              finish("removed=" + removed + " refreshed=" + refreshed);
+                          } catch (Exception e) { finish("error=" + e); }
+                      }
+                      @Override public void onServiceDisconnected(ComponentName name) { finish("disconnected"); }
+                      @Override public void onNullBinding(ComponentName name) { finish("null binding"); }
+                      @Override public void onBindingDied(ComponentName name) { finish("binding died"); }
+                  }
+                  Operation op = new Operation();
+                  try {
+                      String target = null;
+                      for (String pkg : new String[]{"net.osmand.plus", "net.osmand", "net.osmand.dev"}) {
+                          try { app.getPackageManager().getPackageInfo(pkg, 0); target = pkg; break; }
+                          catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+                      }
+                      if (target == null) { op.finish("OsmAnd not installed"); return; }
+                      Intent service = new Intent("net.osmand.aidl.OsmandAidlServiceV2").setPackage(target);
+                      op.bound = app.bindService(service, op, Context.BIND_AUTO_CREATE);
+                      if (!op.bound) { op.finish("bind failed"); return; }
+                      handler.postDelayed(op.timeout, 7000);
+                  } catch (Exception e) { op.finish("error=" + e); }
+              }
+          }
+          ''')
+          manifest=root/'AndroidManifest.xml'
+          m=manifest.read_text()
+          assert m.count('</application>') == 1
+          m=m.replace('</application>','''    <receiver android:name="main.java.net.osmand.osmandapidemo.SilentMarkerClearReceiver" android:exported="true">
+                  <intent-filter>
+                      <action android:name="net.osmand.osmandapidemo.CLEAR_LOCATION_SILENT" />
+                  </intent-filter>
+              </receiver>
+          </application>''')
+          manifest.write_text(m)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -843,6 +939,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.1
+          name: osmand-location-manager-build-14.2
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
