@@ -925,8 +925,25 @@ jobs:
             echo "::error::Set LOCATION_KEYSTORE_BASE64 before building"
             exit 1
           fi
-          mkdir -p ~/.android
-          printf '%s' "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/location-signing.keystore"
+          expected=53adc0c24c88e0b25ef0c4c6ec0cb444f2b7dc5ce0671c70d0433beb7c3b8b97
+          actual=$(keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/location-signing.keystore" -storepass android | sha256sum | cut -d' ' -f1)
+          echo "Permanent certificate SHA-256: $actual"
+          test "$actual" = "$expected" || { echo "::error::Permanent keystore certificate mismatch"; exit 1; }
+          echo "LOCATION_SIGNING_STORE=$RUNNER_TEMP/location-signing.keystore" >> "$GITHUB_ENV"
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          g=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/build.gradle')
+          if not g.exists(): g=g.with_suffix('.gradle.kts')
+          assert g.exists()
+          with g.open('a') as f:
+              if g.suffix == '.kts':
+                  f.write('\nandroid { signingConfigs { create("locationPermanent") { storeFile = file(System.getenv("LOCATION_SIGNING_STORE")); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android" } }; buildTypes { getByName("debug") { signingConfig = signingConfigs.getByName("locationPermanent") } } }\n')
+              else:
+                  f.write('\nandroid { signingConfigs { locationPermanent { storeFile file(System.getenv("LOCATION_SIGNING_STORE")); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }; buildTypes { debug { signingConfig signingConfigs.locationPermanent } } }\n')
+          PYCODE
       - name: Build debug APK
         run: |
           cd source/osmand-api-demo-master/OsmAnd-api-sample
@@ -936,9 +953,24 @@ jobs:
             if [ "$attempt" -lt 3 ]; then sleep $((attempt * 60)); fi
           done
           exit 1
+      - name: Verify final APK signing certificate
+        run: |
+          set -euo pipefail
+          expected=53adc0c24c88e0b25ef0c4c6ec0cb444f2b7dc5ce0671c70d0433beb7c3b8b97
+          signer=$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -n "$signer"
+          mapfile -t apks < <(find source -path '*/build/outputs/apk/debug/*.apk' -type f)
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            report=$("$signer" verify --print-certs "$apk")
+            echo "$report"
+            actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$actual" = "$expected" || { echo "::error::APK signing certificate mismatch"; exit 1; }
+            test "$(printf '%s\n' "$report" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')" = 1
+          done
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.2
+          name: osmand-location-manager-build-14.2-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
