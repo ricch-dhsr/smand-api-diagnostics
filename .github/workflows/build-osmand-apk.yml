@@ -912,9 +912,11 @@ jobs:
           from pathlib import Path
           p=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
           s=p.read_text().replace('OsmAnd Location Manager 14.2','OsmAnd Location Manager 14.3').replace('OsmAnd Location Manager — Build 14.2','OsmAnd Location Manager — Build 14.3')
-          needle='                                  mAidlHelper?.refreshMap()'
+          needle='routeDiag("temporary location center=" + centered)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n                                  if (incoming.action == taskerRouteAction && centered == true) finish()',1)
+          import re
+          s,n=re.subn(r'(routeDiag\("temporary location center=" \+ centered\)\n([ \t]*)mAidlHelper\?\.refreshMap\(\))',lambda m:m.group(1)+'\n'+m.group(2)+'if (incoming.action == taskerRouteAction && centered == true) finish()',s)
+          assert n==1
           p.write_text(s)
           PYCODE
       - name: Set up Java
