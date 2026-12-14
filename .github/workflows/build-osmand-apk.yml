@@ -1186,6 +1186,94 @@ jobs:
           ''')
           p.write_text(s)
           PYCODE
+      - name: Apply Build 14.9 silent My Position receiver
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main')
+          src=root/'java/net/osmand/osmandapidemo'
+          p=src/'MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.8','OsmAnd Location Manager 14.9').replace('OsmAnd Location Manager — Build 14.8','OsmAnd Location Manager — Build 14.9')
+          start=s.index('val quickReport = android.widget.TextView(this)')
+          end=s.index('setContentView(panel)',start)
+          p.write_text(s[:start]+s[end:])
+          (src/'CenterMyPositionReceiver.java').write_text('''
+          package main.java.net.osmand.osmandapidemo;
+          import android.content.*;
+          import android.os.*;
+          import android.util.Log;
+          import java.util.ArrayList;
+          import net.osmand.aidlapi.IOsmAndAidlInterface;
+          import net.osmand.aidlapi.quickaction.QuickActionInfoParams;
+          import net.osmand.aidlapi.quickaction.QuickActionParams;
+          public class CenterMyPositionReceiver extends BroadcastReceiver {
+              @Override public void onReceive(Context context, Intent intent) {
+                  if (!"net.osmand.osmandapidemo.CENTER_MY_POSITION".equals(intent.getAction())) return;
+                  Context app=context.getApplicationContext();
+                  PendingResult pending=goAsync();
+                  Handler handler=new Handler(Looper.getMainLooper());
+                  class Operation implements ServiceConnection {
+                      boolean bound;
+                      volatile boolean done;
+                      Runnable timeout=()->finish("timeout");
+                      void finish(String status) {
+                          if(done)return;
+                          done=true;
+                          handler.removeCallbacks(timeout);
+                          if(bound)try{app.unbindService(this);}catch(Exception ignored){}
+                          Log.i("LocationManager","center my position: "+status);
+                          pending.finish();
+                      }
+                      @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                          if(done)return;
+                          new Thread(()->{
+                              String report;
+                              try {
+                                  IOsmAndAidlInterface api=IOsmAndAidlInterface.Stub.asInterface(binder);
+                                  ArrayList<QuickActionInfoParams> actions=new ArrayList<>();
+                                  if(!api.getQuickActionsInfo(actions)) throw new IllegalStateException("Quick Action list failed");
+                                  int index=-1;
+                                  for(int i=0;i<actions.size();i++){
+                                      if("map.move.my_location".equals(actions.get(i).getActionType())){index=i;break;}
+                                  }
+                                  if(index<0)report="My Position Quick Action not configured";
+                                  else if(done)return;
+                                  else report="index="+index+" result="+api.executeQuickAction(new QuickActionParams(index));
+                              }catch(Exception e){report="error="+e;}
+                              final String result=report;
+                              handler.post(()->finish(result));
+                          },"CenterMyPosition").start();
+                      }
+                      @Override public void onServiceDisconnected(ComponentName n){finish("disconnected");}
+                      @Override public void onNullBinding(ComponentName n){finish("null binding");}
+                      @Override public void onBindingDied(ComponentName n){finish("binding died");}
+                  }
+                  Operation op=new Operation();
+                  try{
+                      String target=null;
+                      for(String pkg:new String[]{"net.osmand.plus","net.osmand","net.osmand.dev"}){
+                          try{app.getPackageManager().getPackageInfo(pkg,0);target=pkg;break;}
+                          catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+                      }
+                      if(target==null){op.finish("OsmAnd not installed");return;}
+                      op.bound=app.bindService(new Intent("net.osmand.aidl.OsmandAidlServiceV2").setPackage(target),op,Context.BIND_AUTO_CREATE);
+                      if(!op.bound){op.finish("bind failed");return;}
+                      handler.postDelayed(op.timeout,7000);
+                  }catch(Exception e){op.finish("error="+e);}
+              }
+          }
+          ''')
+          p=root/'AndroidManifest.xml'
+          s=p.read_text()
+          assert s.count('</application>')==1
+          s=s.replace('</application>','''    <receiver android:name="main.java.net.osmand.osmandapidemo.CenterMyPositionReceiver" android:exported="true">
+                  <intent-filter>
+                      <action android:name="net.osmand.osmandapidemo.CENTER_MY_POSITION" />
+                  </intent-filter>
+              </receiver>
+          </application>''')
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1251,6 +1339,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.8-verified-signing
+          name: osmand-location-manager-build-14.9-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
