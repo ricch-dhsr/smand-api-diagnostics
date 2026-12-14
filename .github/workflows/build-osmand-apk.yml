@@ -1104,6 +1104,88 @@ jobs:
           s=s[:start]+s[end:]
           p.write_text(s)
           PYCODE
+      - name: Apply Build 14.8 Quick Action diagnostics
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo')
+          p=root/'OsmAndAidlHelper.java'
+          s=p.read_text()
+          needle='public boolean refreshMap() {'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''public String listQuickActions() {
+              if (mIOsmAndAidlInterface == null) return "AIDL disconnected";
+              try {
+                  java.util.ArrayList<net.osmand.aidlapi.quickaction.QuickActionInfoParams> actions = new java.util.ArrayList<>();
+                  boolean ok = mIOsmAndAidlInterface.getQuickActionsInfo(actions);
+                  StringBuilder report = new StringBuilder("List=" + ok + " count=" + actions.size());
+                  for (int i=0; i<actions.size(); i++) {
+                      net.osmand.aidlapi.quickaction.QuickActionInfoParams a=actions.get(i);
+                      report.append("\\n").append(i).append(": ").append(a.getName()).append(" | ").append(a.getActionType()).append(" | id=").append(a.getActionId());
+                  }
+                  return report.toString();
+              } catch (Exception e) { return "List error: " + e; }
+          }
+          public String testMyPosition(int index) {
+              if (mIOsmAndAidlInterface == null) return "AIDL disconnected";
+              try {
+                  return "Execute index=" + index + " result=" + mIOsmAndAidlInterface.executeQuickAction(new net.osmand.aidlapi.quickaction.QuickActionParams(index));
+              } catch (Exception e) { return "Execute error: " + e; }
+          }
+          '''+needle)
+          p.write_text(s)
+          p=root/'MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.7','OsmAnd Location Manager 14.8').replace('OsmAnd Location Manager — Build 14.7','OsmAnd Location Manager — Build 14.8')
+          needle='panel.addView(zoomBar)'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'''
+                      val quickReport = android.widget.TextView(this)
+                      quickReport.text = "Quick Action diagnostics"
+                      panel.addView(quickReport)
+                      val quickIndex = android.widget.EditText(this)
+                      quickIndex.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                      quickIndex.setText("0")
+                      quickIndex.hint = "Quick Action index"
+                      panel.addView(quickIndex)
+                      val listButton = android.widget.Button(this)
+                      listButton.text = "List Quick Actions"
+                      listButton.setOnClickListener {
+                          val helper = mAidlHelper
+                          listButton.isEnabled = false
+                          Thread {
+                              val report = helper?.listQuickActions() ?: "AIDL helper unavailable"
+                              routeDiag(report)
+                              runOnUiThread { quickReport.text = report; listButton.isEnabled = true }
+                          }.start()
+                      }
+                      panel.addView(listButton)
+                      val testButton = android.widget.Button(this)
+                      testButton.text = "My Position Test"
+                      testButton.setOnClickListener {
+                          val index = quickIndex.text.toString().toIntOrNull()
+                          if (index == null || index < 0) {
+                              quickReport.text = "Enter a valid Quick Action index"
+                          } else {
+                              val helper = mAidlHelper
+                              testButton.isEnabled = false
+                              returnToOsmandMap()
+                              android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                  Thread {
+                                      val report = helper?.testMyPosition(index) ?: "AIDL helper unavailable"
+                                      routeDiag(report)
+                                      runOnUiThread {
+                                          quickReport.text = report
+                                          testButton.isEnabled = true
+                                          android.widget.Toast.makeText(this, report, android.widget.Toast.LENGTH_LONG).show()
+                                      }
+                                  }.start()
+                              }, 700)
+                          }
+                      }
+                      panel.addView(testButton)
+          ''')
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1169,6 +1251,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.7-verified-signing
+          name: osmand-location-manager-build-14.8-verified-signing
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
