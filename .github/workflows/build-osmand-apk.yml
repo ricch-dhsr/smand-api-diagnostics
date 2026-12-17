@@ -1274,6 +1274,153 @@ jobs:
           </application>''')
           p.write_text(s)
           PYCODE
+      - name: Apply Build 15.0 experimental offline address search
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          root=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo')
+          p=root/'OsmAndAidlHelper.java'
+          s=p.read_text()
+          import re
+          # Reuse the bundled callback's exact method signatures, with isolated per-request results.
+          m=re.search(r'new IOsmAndAidlCallback\.Stub\(\)\s*\{',s)
+          assert m, 'Bundled callback not found'
+          start=m.end()
+          depth=1
+          end=start
+          while depth:
+              if s[end]=='{': depth+=1
+              elif s[end]=='}': depth-=1
+              end+=1
+          body=s[start:end-1]
+          methods=[]
+          for match in re.finditer(r'public\s+void\s+(\w+)\s*\([^)]*\)\s*(?:throws\s+[\w., ]+)?\s*\{',body):
+              signature=match.group(0)
+              if match.group(1)=='onSearchComplete':
+                  arg=re.search(r'\b(\w+)\s*\)',signature).group(1)
+                  methods.append(signature+' listener.onSearchComplete('+arg+'); }')
+              else:
+                  methods.append(signature+' }')
+          assert any('onSearchComplete' in x for x in methods)
+          needle='public boolean refreshMap() {'
+          assert s.count(needle)==1
+          method='''public boolean experimentalAddressSearch(String query, double lat, double lon, int radius, SearchCompleteListener listener) throws android.os.RemoteException {
+              if (mIOsmAndAidlInterface == null) return false;
+              return mIOsmAndAidlInterface.search(new net.osmand.aidlapi.search.SearchParams(query, 2, lat, lon, radius, 15), new IOsmAndAidlCallback.Stub() {
+          '''+'\n'.join(methods)+'''
+              });
+          }
+          '''
+          p.write_text(s.replace(needle,method+needle))
+          p=root/'MainActivity.kt'
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.0 Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.0 Experimental')
+          needle='setContentView(panel)'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''val searchButton = android.widget.Button(this)
+                      searchButton.text = "Experimental offline address search"
+                      searchButton.setOnClickListener { experimentalSearchDialog() }
+                      panel.addView(searchButton)
+                      setContentView(panel)''')
+          needle='    override fun onCreate(savedInstanceState: Bundle?) {'
+          assert s.count(needle)==1
+          s=s.replace(needle,'''
+              private fun experimentalSearchDialog() {
+                  val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(24,12,24,12) }
+                  val query = android.widget.EditText(this).apply { hint = "Type an address"; setSingleLine(true) }
+                  val status = android.widget.TextView(this)
+                  val delay = android.widget.EditText(this).apply { inputType = 2; setText("300"); hint = "Delay ms" }
+                  val radius = android.widget.EditText(this).apply { inputType = 2; setText("3"); hint = "Radius level 1–7" }
+                  val origin = android.widget.EditText(this).apply { setSingleLine(true); hint = "Latitude, longitude" }
+                  val lm = getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager
+                  val fix = try { lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time } } catch (_: Exception) { null }
+                  origin.setText(if (fix != null) "${fix.latitude},${fix.longitude}" else "42.503,-72.331")
+                  box.addView(android.widget.TextView(this).apply { text = if (fix != null) "Search origin: last known GPS (editable)" else "Search origin: New Salem test default (editable)" })
+                  box.addView(origin)
+                  box.addView(android.widget.TextView(this).apply { text = "Typing delay (ms), radius level" })
+                  box.addView(delay); box.addView(radius); box.addView(query); box.addView(status)
+                  val results = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                  val scroll = android.widget.ScrollView(this).apply { addView(results) }
+                  box.addView(scroll, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
+                  val dialog = android.app.AlertDialog.Builder(this).setTitle("Offline search — experimental").setView(box).setNegativeButton("Close", null).create()
+                  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                  var generation = 0
+                  var pending: Runnable? = null
+                  var busy = false
+                  var queued = false
+                  var closed = false
+                  fun submit() {
+                      if (closed) return
+                      val q = query.text.toString().trim()
+                      if (q.length < 3) { status.text = "Enter at least 3 characters"; return }
+                      if (busy) { queued = true; return }
+                      val coords = origin.text.toString().split(",")
+                      val lat = coords.getOrNull(0)?.trim()?.toDoubleOrNull()
+                      val lon = coords.getOrNull(1)?.trim()?.toDoubleOrNull()
+                      if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) { status.text = "Invalid search origin"; return }
+                      val helper = mAidlHelper
+                      if (helper == null || !helper.isTaskerServiceConnected()) { status.text = "OsmAnd not connected; try again"; return }
+                      val id = generation
+                      val started = android.os.SystemClock.elapsedRealtime()
+                      busy = true
+                      queued = false
+                      status.text = "Searching…"
+                      val timeout = Runnable { if (!closed && busy) status.text = "Waiting for OsmAnd callback; close if unresponsive" }
+                      handler.postDelayed(timeout, 8000)
+                      fun complete(message: String, rows: List<net.osmand.aidlapi.search.SearchResult>?) {
+                          handler.post {
+                              handler.removeCallbacks(timeout)
+                              busy = false
+                              if (closed) return@post
+                              if (id == generation) {
+                                  results.removeAllViews()
+                                  status.text = message
+                                  routeDiag("offline search " + message)
+                                  rows?.take(15)?.forEach { row ->
+                                      val label = listOfNotNull(row.localName, row.localTypeName, row.alternateName).filter { it.isNotBlank() }.distinct().joinToString(" — ")
+                                      val coordinates = "${row.latitude},${row.longitude}"
+                                      results.addView(android.widget.Button(this).apply {
+                                          text = label + "\\n" + coordinates
+                                          setOnClickListener {
+                                              val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                              clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Address coordinates", coordinates))
+                                              status.text = "Copied: " + coordinates
+                                          }
+                                      })
+                                  }
+                              }
+                              if (queued) submit()
+                          }
+                      }
+                      val level = (radius.text.toString().toIntOrNull() ?: 3).coerceIn(1,7)
+                      Thread {
+                          try {
+                              val accepted = helper.experimentalAddressSearch(q, lat, lon, level) { rows ->
+                                  complete("${rows?.size ?: 0} results in ${android.os.SystemClock.elapsedRealtime()-started} ms", rows)
+                              }
+                              if (!accepted) complete("OsmAnd rejected search", null)
+                          } catch (e: Exception) { complete("Search error: " + e.message, null) }
+                      }.start()
+                  }
+                  query.addTextChangedListener(object : android.text.TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                          generation++
+                          results.removeAllViews()
+                          pending?.let { handler.removeCallbacks(it) }
+                          queued = false
+                          status.text = "Waiting for typing…"
+                          pending = Runnable { submit() }
+                          handler.postDelayed(pending!!, (delay.text.toString().toLongOrNull() ?: 300L).coerceIn(100L,2000L))
+                      }
+                      override fun afterTextChanged(s: android.text.Editable?) {}
+                  })
+                  dialog.setOnDismissListener { closed = true; handler.removeCallbacksAndMessages(null) }
+                  dialog.show()
+                  dialog.window?.setLayout(-1, (resources.displayMetrics.heightPixels * 0.85).toInt())
+              }
+          '''+needle)
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1339,6 +1486,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-14.9-verified-signing
+          name: osmand-location-manager-build-15.0-experimental
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
