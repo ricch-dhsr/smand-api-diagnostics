@@ -1274,7 +1274,7 @@ jobs:
           </application>''')
           p.write_text(s)
           PYCODE
-      - name: Apply Build 15.1 experimental ranked address search
+      - name: Apply Build 15.2 experimental ranked address search
         run: |
           python3 - <<'PYCODE'
           from pathlib import Path
@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.1 Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.1 Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.2 Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.2 Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1381,6 +1381,10 @@ jobs:
                                   val pool = rows.orEmpty()
                                   fun norm(v: String) = v.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
                                   val words = norm(q).split(" ").filter { it.isNotBlank() }
+                                  val suffixes = listOf("street","st","road","rd","lane","ln","drive","dr","avenue","ave","circle","cir","way","court","ct","place","pl","terrace","ter","highway","hwy")
+                                  val boundary = words.indexOfLast { it in suffixes }
+                                  val town = if (boundary >= 0) words.drop(boundary+1).joinToString(" ") else ""
+                                  val streetWords = (if (boundary >= 0) words.take(boundary) else words).filterNot { it.all { c -> c.isDigit() } }
                                   val number = words.firstOrNull { it.all { c -> c.isDigit() } }
                                   fun distance(row: net.osmand.aidlapi.search.SearchResult): Float {
                                       val d = FloatArray(1)
@@ -1395,7 +1399,13 @@ jobs:
                                       val missing = words.count { w -> w !in listOf("street","road","lane","drive","avenue") && tokens.none { it == w || (w.length >= 3 && it.startsWith(w)) } }
                                       return matched * 35.0 - missing * 65.0 + (if (number != null && name == number) 100.0 else if (number != null) -100.0 else 0.0) - kotlin.math.min(distance(row).toDouble(), 200.0)
                                   }
-                                  val shown = if (rawMode) pool else pool.sortedByDescending { score(it) }
+                                  fun relevant(row: net.osmand.aidlapi.search.SearchResult): Boolean {
+                                      val full = norm(listOfNotNull(row.localName,row.localTypeName,row.alternateName).joinToString(" "))
+                                      val tokens = full.split(" ")
+                                      return streetWords.all { w -> tokens.any { it == w || (w.length >= 3 && it.startsWith(w)) } } &&
+                                          (town.isEmpty() || full.endsWith(town) || full.contains(" " + town + " "))
+                                  }
+                                  val shown = if (rawMode) pool else pool.filter { relevant(it) }.sortedByDescending { score(it) }
                                   shown.take(15).forEach { row ->
                                       val label = listOfNotNull(row.localName, row.localTypeName, row.alternateName).filter { it.isNotBlank() }.distinct().joinToString(" — ")
                                       val coordinates = java.lang.String.format(java.util.Locale.US, "%.5f,%.5f", row.latitude, row.longitude)
@@ -1416,7 +1426,12 @@ jobs:
                       val level = (radius.text.toString().toIntOrNull() ?: 3).coerceIn(1,7)
                       Thread {
                           try {
-                              val variants = if (rawMode) listOf(q) else listOf(q, q.split(" ").filter { it.lowercase() !in listOf("street","road","avenue","lane","drive") }.joinToString(" "), q.split(" ").filter { it.any { c -> c.isLetter() } }.take(2).joinToString(" ")).filter { it.length >= 3 }.distinct()
+                              val parts = q.trim().split(Regex("[ ]+"))
+                              val suffixes = listOf("street","st","road","rd","lane","ln","drive","dr","avenue","ave","circle","cir","way","court","ct","place","pl","terrace","ter","highway","hwy")
+                              val boundary = parts.indexOfLast { it.lowercase(java.util.Locale.US).trimEnd(',', '.') in suffixes }
+                              val core = if (boundary >= 0) parts.take(boundary).joinToString(" ") else q
+                              val street = if (boundary >= 0) parts.take(boundary+1).joinToString(" ").trimEnd(',') else q
+                              val variants = if (rawMode) listOf(q) else listOf(core, street).filter { it.length >= 3 }.distinct()
                               val collected = mutableListOf<net.osmand.aidlapi.search.SearchResult>()
                               for (variant in variants) {
                                   val latch = java.util.concurrent.CountDownLatch(1)
@@ -1427,6 +1442,15 @@ jobs:
                                   if (!accepted) { complete("OsmAnd rejected search", collected); return@Thread }
                                   if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) { complete("Search callback timeout", collected); return@Thread }
                                   collected.addAll(received.get().orEmpty())
+                                  if (!rawMode && collected.isNotEmpty()) {
+                                      val town = if (boundary >= 0) parts.drop(boundary+1).joinToString(" ").lowercase(java.util.Locale.US) else ""
+                                      val number = parts.firstOrNull()?.takeIf { it.all { c -> c.isDigit() } }
+                                      val wanted = core.lowercase(java.util.Locale.US).split(" ").filterNot { it.all { c -> c.isDigit() } }
+                                      if (collected.any { row ->
+                                          val label = listOfNotNull(row.localName,row.localTypeName,row.alternateName).joinToString(" ").lowercase(java.util.Locale.US)
+                                          wanted.all { label.contains(it) } && (town.isEmpty() || label.contains(town)) && (number == null || row.localName == number)
+                                      }) break
+                                  }
                               }
                               val unique = collected.distinctBy { "${it.localName}|${it.localTypeName}|${it.latitude}|${it.longitude}" }
                               complete("${unique.size} candidates in ${android.os.SystemClock.elapsedRealtime()-started} ms", unique)
@@ -1518,6 +1542,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.1-experimental
+          name: osmand-location-manager-build-15.2-experimental
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
