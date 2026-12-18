@@ -1274,7 +1274,7 @@ jobs:
           </application>''')
           p.write_text(s)
           PYCODE
-      - name: Apply Build 15.5 experimental ranked address search
+      - name: Apply Build 15.6 experimental ranked address search
         run: |
           python3 - <<'PYCODE'
           from pathlib import Path
@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.5 Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.5 Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6 Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6 Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1324,6 +1324,19 @@ jobs:
           needle='    override fun onCreate(savedInstanceState: Bundle?) {'
           assert s.count(needle)==1
           s=s.replace(needle,'''
+              private var knownFolder: android.net.Uri? = null
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 1560 && resultCode == android.app.Activity.RESULT_OK) {
+                      val uri = data?.data ?: return
+                      try {
+                          contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          getSharedPreferences("known_good", 0).edit().putString("folder", uri.toString()).apply()
+                          knownFolder = uri
+                          experimentalSearchDialog()
+                      } catch (e: Exception) { android.widget.Toast.makeText(this, "Folder access failed: " + e.message, 1).show() }
+                  }
+              }
               private fun experimentalSearchDialog() {
                   val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(24,12,24,12) }
                   val query = android.widget.EditText(this).apply { hint = "Type an address"; setSingleLine(true) }
@@ -1339,11 +1352,72 @@ jobs:
                   box.addView(android.widget.TextView(this).apply { text = "Typing delay (ms), radius level" })
                   box.addView(delay); box.addView(radius)
                   val raw = android.widget.CheckBox(this).apply { text = "Raw OsmAnd results (edit query to refresh)" }
+                  val knownStatus = android.widget.TextView(this)
+                  val choose = android.widget.Button(this).apply { text = "Select known-good Notes folder" }
+                  box.addView(knownStatus); box.addView(choose)
                   box.addView(raw); box.addView(query); box.addView(status)
                   val results = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
                   val scroll = android.widget.ScrollView(this).apply { addView(results) }
                   box.addView(scroll, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
                   val dialog = android.app.AlertDialog.Builder(this).setTitle("Offline search — experimental").setView(box).setNegativeButton("Close", null).create()
+                  data class Known(val key: String, val lat: Double, val lon: Double, val label: String)
+                  fun kgNorm(v: String) = v.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim().split(" ").joinToString(" ") { when(it) { "st" -> "street"; "rd" -> "road"; "ln" -> "lane"; "dr" -> "drive"; "ave" -> "avenue"; "hwy" -> "highway"; "ct" -> "court"; "cir" -> "circle"; "pl" -> "place"; "ter" -> "terrace"; "n" -> "north"; "s" -> "south"; "e" -> "east"; "w" -> "west"; else -> it } }
+                  var known = emptyList<Known>()
+                  fun loadKnown() {
+                      try {
+                          val folder = knownFolder ?: getSharedPreferences("known_good", 0).getString("folder", null)?.let { android.net.Uri.parse(it) }
+                          val direct = java.io.File("/storage/emulated/0/Oil address/Notes/known_good_addresses.txt")
+                          val stream = if (folder == null) direct.inputStream() else {
+                              val dc = android.provider.DocumentsContract
+                              val parent = dc.getTreeDocumentId(folder)
+                              val children = dc.buildChildDocumentsUriUsingTree(folder, parent)
+                              var child: String? = null
+                              contentResolver.query(children, arrayOf(dc.Document.COLUMN_DOCUMENT_ID, dc.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                                  while (c.moveToNext()) if (c.getString(1) == "known_good_addresses.txt") { child = c.getString(0); break }
+                              }
+                              contentResolver.openInputStream(dc.buildDocumentUriUsingTree(folder, child ?: error("File missing"))) ?: error("Cannot open file")
+                          }
+                          var bad = 0
+                          val loaded = stream.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.filter { it.isNotBlank() }.mapNotNull { line ->
+                              val p = line.trimStart('\uFEFF').split('¥')
+                              val xy = p.getOrNull(1)?.split(",")
+                              val a = xy?.getOrNull(0)?.trim()?.toDoubleOrNull()
+                              val b = xy?.getOrNull(1)?.trim()?.toDoubleOrNull()
+                              if (p.size != 3 || a == null || b == null || a !in -90.0..90.0 || b !in -180.0..180.0 || p[0].isBlank() || p[2].isBlank()) { bad++; null }
+                              else Known(kgNorm(p[0]), a, b, p[2])
+                          }.toList() }
+                          if (loaded.isEmpty() || bad > 0) error("Invalid records: " + bad)
+                          known = loaded.distinct()
+                          knownStatus.text = "Known good: " + known.size + " records loaded"
+                      } catch (e: Exception) { knownStatus.text = "Known good: " + known.size + " retained; " + (e.message ?: "unavailable") }
+                  }
+                  loadKnown()
+                  choose.setOnClickListener {
+                      dialog.dismiss()
+                      startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1560)
+                  }
+                  fun matches(q: String): List<Known> {
+                      val words = kgNorm(q).split(" ").filter { it.isNotBlank() }
+                      if (words.isEmpty()) return emptyList()
+                      return known.filter { k ->
+                          val tokens = k.key.split(" ")
+                          words.withIndex().all { (i,w) -> if (i == 0 && w.first().isDigit()) tokens.firstOrNull() == w else tokens.any { it.startsWith(w) } }
+                      }.sortedByDescending { it.key.startsWith(kgNorm(q)) }.distinctBy { it.key + "|" + it.lat + "|" + it.lon }.take(15)
+                  }
+                  fun showKnown(rows: List<Known>) {
+                      rows.forEach { k ->
+                          val coordinates = java.lang.String.format(java.util.Locale.US, "%.5f,%.5f", k.lat, k.lon)
+                          results.addView(android.widget.Button(this).apply {
+                              text = "KNOWN GOOD\\n" + k.label + "\\n" + coordinates
+                              setTextColor(android.graphics.Color.rgb(0,100,45))
+                              setOnClickListener {
+                                  val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                  clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Address coordinates", coordinates))
+                                  status.text = "Copied: " + coordinates
+                              }
+                          })
+                      }
+                  }
                   val handler = android.os.Handler(android.os.Looper.getMainLooper())
                   val generationCounter = java.util.concurrent.atomic.AtomicInteger(0)
                   var pending: Runnable? = null
@@ -1357,6 +1431,8 @@ jobs:
                       if (closedFlag.get()) return
                       val q = query.text.toString().trim()
                       if (q.length < 3) { status.text = "Enter at least 3 characters"; return }
+                      val local = if (raw.isChecked) emptyList() else matches(q)
+                      results.removeAllViews(); showKnown(local)
                       if (busy) { queued = true; return }
                       val coords = origin.text.toString().split(",")
                       val lat = coords.getOrNull(0)?.trim()?.toDoubleOrNull()
@@ -1412,9 +1488,18 @@ jobs:
                                       return streetWords.all { w -> tokens.any { it == w || (w.length >= 3 && it.startsWith(w)) } } &&
                                           (town.isEmpty() || full.endsWith(town) || full.contains(" " + town + " ") || (town == "north orange" && full.endsWith(" orange") && full.contains("main street")))
                                   }
-                                  val shown = if (rawMode) pool else pool.filter { relevant(it) }.sortedByDescending { score(it) }
-                                  status.text = message + " • " + fresh.size + " raw / " + shown.size + " filtered / " + minOf(15, shown.size) + " shown"
-                                  shown.take(15).forEach { row ->
+                                  val localRows = if (rawMode) emptyList() else matches(q)
+                                  showKnown(localRows)
+                                  val shown = if (rawMode) pool else pool.filter { row ->
+                                      relevant(row) && localRows.none { k ->
+                                          val osm = kgNorm(listOfNotNull(row.localName,row.localTypeName).joinToString(" "))
+                                          val d = FloatArray(1)
+                                          android.location.Location.distanceBetween(k.lat,k.lon,row.latitude,row.longitude,d)
+                                          osm.isNotBlank() && k.key.startsWith(osm + " ") && d[0] < 100 && !k.key.split(" ").any { it in listOf("apt","unit","lot","floor") }
+                                      }
+                                  }.sortedByDescending { score(it) }
+                                  status.text = message + " • " + fresh.size + " raw / " + shown.size + " filtered / " + minOf(15-localRows.size, shown.size) + " OsmAnd shown / " + localRows.size + " known good"
+                                  shown.take(15-localRows.size).forEach { row ->
                                       val label = listOfNotNull(row.localName, row.localTypeName, row.alternateName).filter { it.isNotBlank() }.distinct().joinToString(" — ")
                                       val coordinates = java.lang.String.format(java.util.Locale.US, "%.5f,%.5f", row.latitude, row.longitude)
                                       results.addView(android.widget.Button(this).apply {
@@ -1570,6 +1655,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.5-experimental
+          name: osmand-location-manager-build-15.6-experimental
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
