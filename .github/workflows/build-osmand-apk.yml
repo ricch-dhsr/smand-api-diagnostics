@@ -1609,7 +1609,7 @@ jobs:
               private var batchFile: java.io.File? = null
               private fun batchPick() {
                   if (!batchBusy) startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
-                      type = "text/plain"
+                      type = "*/*"
                       addCategory(android.content.Intent.CATEGORY_OPENABLE)
                   },1562)
               }
@@ -1623,15 +1623,32 @@ jobs:
                           android.widget.Toast.makeText(this,"Export complete",1).show()
                           return
                       }
-                      val queries = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readLines() }.map { it.trim().trimStart('\uFEFF').trim() }.filter { it.isNotBlank() }.distinct()
+                      val raw = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }.trim().trimStart('\uFEFF')
+                      val imported = if (raw.startsWith("[")) org.json.JSONArray(raw) else null
+                      val jobs = mutableListOf<org.json.JSONObject>()
+                      if (imported != null) {
+                          for (j in 0 until imported.length()) {
+                              val row = imported.getJSONObject(j)
+                              val origins = row.optJSONArray("osmand_origins")
+                              if (origins == null || origins.length() == 0) {
+                                  jobs.add(org.json.JSONObject().put("query",row.getString("input")).put("lat",42.503).put("lon",-72.331).put("source",row))
+                              } else for (k in 0 until origins.length()) {
+                                  val origin = origins.getJSONObject(k)
+                                  jobs.add(org.json.JSONObject().put("query",row.getString("input")).put("lat",origin.getDouble("lat")).put("lon",origin.getDouble("lon")).put("source",row))
+                              }
+                          }
+                      } else raw.lines().map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach {
+                          jobs.add(org.json.JSONObject().put("query",it).put("lat",42.503).put("lon",-72.331))
+                      }
+                      val queries = jobs.map { it.getString("query") }
                       require(queries.isNotEmpty() && queries.size <= 5000)
                       val helper = mAidlHelper ?: error("OsmAnd not connected")
                       require(helper.isTaskerServiceConnected())
-                      val hash = java.security.MessageDigest.getInstance("SHA-256").digest(queries.joinToString("\n").toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
-                      val dir = java.io.File(filesDir,"batch_v01_"+hash).apply { mkdirs() }
+                      val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+                      val dir = java.io.File(filesDir,"batch_v051_"+hash).apply { mkdirs() }
                       val status = android.widget.TextView(this).apply { setPadding(24,24,24,24); text = "Preparing" }
                       val stop = java.util.concurrent.atomic.AtomicBoolean(false)
-                      val dialog = android.app.AlertDialog.Builder(this).setTitle("Offline batch v0.1").setView(status).setNegativeButton("Stop after current",null).setCancelable(false).create()
+                      val dialog = android.app.AlertDialog.Builder(this).setTitle("Offline batch v0.5.1").setView(status).setNegativeButton("Stop after current",null).setCancelable(false).create()
                       dialog.show()
                       dialog.getButton(-2).setOnClickListener { stop.set(true); status.text = "Stopping..." }
                       batchBusy = true
@@ -1651,7 +1668,7 @@ jobs:
                                   val start = android.os.SystemClock.elapsedRealtime()
                                   val latch = java.util.concurrent.CountDownLatch(1)
                                   val received = java.util.concurrent.atomic.AtomicReference<List<net.osmand.aidlapi.search.SearchResult>?>(null)
-                                  val accepted = helper.experimentalAddressSearch(q,42.503,-72.331,7,100) { rows ->
+                                  val accepted = helper.experimentalAddressSearch(q,jobs[i].getDouble("lat"),jobs[i].getDouble("lon"),7,100) { rows ->
                                       received.set(rows?.toList()); latch.countDown()
                                   }
                                   val state = if (!accepted) "REJECTED" else if (!latch.await(30,java.util.concurrent.TimeUnit.SECONDS)) "TIMEOUT" else if (received.get()==null) "NULL_CALLBACK" else "COMPLETE"
@@ -1659,7 +1676,7 @@ jobs:
                                   received.get().orEmpty().forEachIndexed { rank,row ->
                                       candidates.put(org.json.JSONObject().put("rank",rank+1).put("name",row.localName ?: "").put("type",row.localTypeName ?: "").put("alternate",row.alternateName ?: "").put("lat",row.latitude).put("lon",row.longitude))
                                   }
-                                  val record = org.json.JSONObject().put("index",i+1).put("query",q).put("status",state).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-start).put("origin_lat",42.503).put("origin_lon",-72.331).put("radius_level",7).put("limit",100).put("candidates",candidates)
+                                  val record = org.json.JSONObject().put("index",i+1).put("query",q).put("status",state).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-start).put("origin_lat",jobs[i].getDouble("lat")).put("origin_lon",jobs[i].getDouble("lon")).put("provider_input",jobs[i].optJSONObject("source") ?: org.json.JSONObject()).put("radius_level",7).put("limit",100).put("candidates",candidates)
                                   val tmp = java.io.File(dir,i.toString()+".tmp")
                                   tmp.writeText(record.toString())
                                   check(tmp.renameTo(target)) { "Checkpoint failed" }
@@ -1686,7 +1703,7 @@ jobs:
                                       startActivityForResult(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
                                           type = "application/octet-stream"
                                           addCategory(android.content.Intent.CATEGORY_OPENABLE)
-                                          putExtra(android.content.Intent.EXTRA_TITLE,"OsmAnd_Batch_v0.1_results.jsonl")
+                                          putExtra(android.content.Intent.EXTRA_TITLE,"OsmAnd_Provider_v0.5.1_results.jsonl")
                                       },1563)
                                   }.show()
                           }
@@ -1696,7 +1713,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Offline batch address tester v0.1"; setOnClickListener { batchPick() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Offline batch / provider JSON v0.5.1"; setOnClickListener { batchPick() } })')
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           def inject(m):
               a,b,c=m.group(2,3,4)
@@ -1771,6 +1788,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.1-batch-v0.1
+          name: osmand-location-manager-build-15.6.2-provider-v0.5.1
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
