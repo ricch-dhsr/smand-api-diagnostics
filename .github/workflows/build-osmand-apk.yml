@@ -1723,6 +1723,105 @@ jobs:
           p.write_text(s)
           
           PYCODE
+      - name: Add visual provider review v0.5.3
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
+          s=p.read_text()
+          needle='    override fun onCreate(savedInstanceState: Bundle?) {'
+          assert s.count(needle)==1
+          s=s.replace(needle,r'''
+              private val reviewLayer = "provider_review_v053"
+              private var reviewRows: org.json.JSONArray? = null
+              private fun reviewPick() {
+                  startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                      type = "*/*"
+                      addCategory(Intent.CATEGORY_OPENABLE)
+                  },1564)
+              }
+              private fun reviewLoad(result: Int, data: Intent?) {
+                  if (result != android.app.Activity.RESULT_OK) return
+                  try {
+                      val uri = data?.data ?: return
+                      reviewRows = org.json.JSONArray(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+                      reviewList()
+                  } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+              }
+              private fun reviewList() {
+                  val rows = reviewRows ?: return
+                  val names = Array(rows.length()) { i -> rows.getJSONObject(i).getString("address") }
+                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.3")
+                      .setItems(names) { _,i -> reviewDetail(rows.getJSONObject(i)) }
+                      .setNegativeButton("Close",null).show()
+              }
+              private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null) {
+                  try {
+                      val aidl = mAidlHelper ?: error("OsmAnd not connected")
+                      check(aidl.isTaskerServiceConnected())
+                      val pts = row.getJSONArray("points")
+                      aidl.removeMapLayer(reviewLayer)
+                      check(aidl.addMapLayer(reviewLayer,"Provider review",6f,null,false))
+                      for (i in 0 until (pts.length() + (if (custom == null) 0 else 1))) {
+                          val pt = if (i < pts.length()) pts.getJSONObject(i) else custom!!
+                          val label = pt.getString("label")
+                          check(aidl.addMapPoint(reviewLayer,"review_"+i,"",label,label,
+                              android.graphics.Color.parseColor(pt.getString("color")),
+                              ALatLon(pt.getDouble("lat"),pt.getDouble("lon")),listOf(label),emptyMap<String,String>()))
+                      }
+                      val center = custom ?: pts.getJSONObject(0)
+                      aidl.refreshMap()
+                      returnToOsmandMap()
+                      aidl.setMapLocation(center.getDouble("lat"),center.getDouble("lon"),18,0f,true)
+                  } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+              }
+              private fun reviewDetail(row: org.json.JSONObject) {
+                  val panel = android.widget.LinearLayout(this).apply { orientation=1; setPadding(20,12,20,12) }
+                  val pts = row.getJSONArray("points")
+                  fun button(label: String, action: () -> Unit) {
+                      panel.addView(android.widget.Button(this).apply { text=label; setOnClickListener { action() } })
+                  }
+                  panel.addView(android.widget.TextView(this).apply { text=row.getString("reason")+"\n"+row.getJSONObject("distances").toString(2) })
+                  button("Show all markers in OsmAnd") { reviewMap(row) }
+                  for (i in 0 until pts.length()) {
+                      val pt=pts.getJSONObject(i)
+                      val label=pt.getString("label")
+                      val coords=pt.getDouble("lat").toString()+","+pt.getDouble("lon")
+                      panel.addView(android.widget.TextView(this).apply { text=label+"\n"+coords; setTextColor(android.graphics.Color.parseColor(pt.getString("color"))) })
+                      button("Street View: "+label) {
+                          try { startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("google.streetview:cbll="+coords)).setPackage("com.google.android.apps.maps")) }
+                          catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+                      }
+                      button("Preview selection: "+label) {
+                          val chosen=org.json.JSONObject(pt.toString()).put("label","Selected: "+label).put("color","#df4040")
+                          reviewMap(row,chosen)
+                      }
+                  }
+                  val custom=android.widget.EditText(this).apply { hint="Custom latitude,longitude"; setSingleLine(true) }
+                  panel.addView(custom)
+                  button("Preview custom location") {
+                      try {
+                          val xy=custom.text.toString().split(",")
+                          require(xy.size==2)
+                          val lat=xy[0].trim().toDouble(); val lon=xy[1].trim().toDouble()
+                          require(lat in -90.0..90.0 && lon in -180.0..180.0)
+                          reviewMap(row,org.json.JSONObject().put("label","Custom preview").put("color","#df4040").put("lat",lat).put("lon",lon))
+                      } catch(e: Exception) { Toast.makeText(this,"Invalid coordinates",Toast.LENGTH_LONG).show() }
+                  }
+                  val scroll=android.widget.ScrollView(this).apply { addView(panel) }
+                  android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(scroll)
+                      .setNegativeButton("Back") { _,_ -> reviewList() }.show()
+              }
+          '''+needle)
+          needle='panel.addView(searchButton)'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.3"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          import re
+          pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
+          s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n',s)
+          assert n==1
+          p.write_text(s)
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1788,6 +1887,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.2-provider-v0.5.1
+          name: osmand-location-manager-build-15.6.3-review-v0.5.3
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
