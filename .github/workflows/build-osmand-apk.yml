@@ -1738,6 +1738,8 @@ jobs:
               private var reviewActive: org.json.JSONObject? = null
               private val reviewHidden = mutableSetOf<String>()
               private var reviewExpanded = true
+              private var reviewStack = true
+              private var reviewCustom: org.json.JSONObject? = null
               private fun reviewCloseOverlay() {
                   reviewOverlay?.let { try { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeView(it) } catch(e: Exception) {} }
                   reviewOverlay=null
@@ -1765,9 +1767,11 @@ jobs:
                       val label=items.first().getString("label")
                       val v=control((if (color in reviewHidden) "○ " else "● ")+label+(if(items.size>1) " ("+items.size+")" else "")) {
                           if (!reviewHidden.add(color)) reviewHidden.remove(color)
-                          reviewMap(row,null,false)
+                          reviewMap(row,reviewCustom,false)
                       }
-                      v.setTextColor(android.graphics.Color.parseColor(color))
+                      val dot=android.text.SpannableString(v.text)
+                      dot.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor(color)),0,1,0)
+                      v.text=dot
                       v.alpha=if(color in reviewHidden) 0.4f else 1f
                       v.setOnLongClickListener {
                           val pt=items.first()
@@ -1775,7 +1779,7 @@ jobs:
                           true
                       }
                   }
-                  control("Restore all") { reviewHidden.clear(); reviewMap(row,null,false) }
+                  control("Restore all") { reviewHidden.clear(); reviewMap(row,reviewCustom,false) }
                   if(reviewExpanded) {
                       control("Previous") { reviewMove(-1) }
                       control("Next / Skip") { reviewMove(1) }
@@ -1784,7 +1788,8 @@ jobs:
                           startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                           reviewDetail(row)
                       }
-                      control("Center markers") { reviewMap(row) }
+                      control("Fit markers") { reviewMap(row,reviewCustom) }
+                      control(if(reviewStack) "Stacking: ON" else "Stacking: OFF") { reviewStack=!reviewStack; reviewMap(row,reviewCustom,false) }
                   }
                   control("Close review") {
                       reviewCloseOverlay()
@@ -1833,24 +1838,66 @@ jobs:
                   try {
                       val aidl = mAidlHelper ?: error("OsmAnd not connected")
                       check(aidl.isTaskerServiceConnected())
-                      if (reviewActive !== row) reviewHidden.clear()
+                      if (reviewActive !== row) { reviewHidden.clear(); reviewCustom=null }
+                      reviewCustom=custom
                       reviewActive=row
                       val pts = row.getJSONArray("points")
-                      aidl.removeMapLayer(reviewLayer)
-                      check(aidl.addMapLayer(reviewLayer,"Provider review",6f,null,false))
-                      for (i in 0 until (pts.length() + (if (custom == null) 0 else 1))) {
-                          val pt = if (i < pts.length()) pts.getJSONObject(i) else custom!!
-                          if (pt.getString("color") in reviewHidden) continue
-                          val label = pt.getString("label")
-                          check(aidl.addMapPoint(reviewLayer,"review_"+i,"",label,label,
-                              android.graphics.Color.parseColor(pt.getString("color")),
-                              ALatLon(pt.getDouble("lat"),pt.getDouble("lon")),listOf(label),emptyMap<String,String>()))
+                      val visible=(0 until pts.length()).map { pts.getJSONObject(it) }.filter { it.getString("color") !in reviewHidden }.toMutableList()
+                      if(custom!=null) visible.add(custom)
+                      val groups=mutableListOf<MutableList<org.json.JSONObject>>()
+                      for(pt in visible) {
+                          val group=if(reviewStack) groups.firstOrNull { g -> g.all { other ->
+                              val d=FloatArray(1)
+                              android.location.Location.distanceBetween(pt.getDouble("lat"),pt.getDouble("lon"),other.getDouble("lat"),other.getDouble("lon"),d)
+                              d[0]<=5f
+                          } } else null
+                          if(group==null) groups.add(mutableListOf(pt)) else group.add(pt)
                       }
-                      val center = custom ?: pts.getJSONObject(0)
+                      aidl.removeMapLayer(reviewLayer)
+                      check(aidl.addMapLayer(reviewLayer,"Provider review",6f,null,true))
+                      for ((idx,group) in groups.withIndex()) {
+                          val pt=group.first()
+                          val label=group.joinToString(" / ") { it.getString("label") }
+                          val bitmap=android.graphics.Bitmap.createBitmap(80,80,android.graphics.Bitmap.Config.ARGB_8888)
+                          val canvas=android.graphics.Canvas(bitmap)
+                          val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                          val sweep=360f/group.size
+                          for((k,item) in group.withIndex()) {
+                              paint.color=android.graphics.Color.parseColor(item.getString("color"))
+                              canvas.drawArc(4f,4f,76f,76f,-90f+k*sweep,sweep,true,paint)
+                          }
+                          paint.color=android.graphics.Color.WHITE
+                          paint.style=android.graphics.Paint.Style.STROKE; paint.strokeWidth=3f
+                          canvas.drawCircle(40f,40f,36f,paint)
+                          paint.style=android.graphics.Paint.Style.FILL
+                          if(group.size>1) {
+                              canvas.drawCircle(40f,40f,17f,paint)
+                              paint.color=android.graphics.Color.BLACK; paint.textSize=24f; paint.textAlign=android.graphics.Paint.Align.CENTER
+                              canvas.drawText(group.size.toString(),40f,48f,paint)
+                          }
+                          val dir=java.io.File(filesDir,"route_icons").apply { mkdirs() }
+                          val file=java.io.File(dir,"review_"+group.joinToString("_") { it.getString("color").replace("#","") }+".png")
+                          file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+                          bitmap.recycle()
+                          val uri=androidx.core.content.FileProvider.getUriForFile(this,"net.osmand.osmandapidemo.fileprovider",file)
+                          grantUriPermission("net.osmand.plus",uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          grantUriPermission("net.osmand",uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          check(aidl.addMapPoint(reviewLayer,"review_"+idx,"",label,label,
+                              android.graphics.Color.parseColor(pt.getString("color")),
+                              ALatLon(pt.getDouble("lat"),pt.getDouble("lon")),
+                              group.map { it.getString("label")+" "+it.getDouble("lat")+","+it.getDouble("lon") },
+                              mapOf(AMapPoint.POINT_IMAGE_URI_PARAM to uri.toString())))
+                      }
                       aidl.refreshMap()
                       if(recenter) {
+                          val fit=if(visible.isEmpty()) listOf(pts.getJSONObject(0)) else visible
+                          val minLat=fit.minOf { it.getDouble("lat") }; val maxLat=fit.maxOf { it.getDouble("lat") }
+                          val minLon=fit.minOf { it.getDouble("lon") }; val maxLon=fit.maxOf { it.getDouble("lon") }
+                          val lat=(minLat+maxLat)/2; val lon=(minLon+maxLon)/2
+                          val span=maxOf(maxLon-minLon,(maxLat-minLat)/kotlin.math.cos(Math.toRadians(lat)))
+                          val zoom=if(span<=0.0) 19 else kotlin.math.floor(kotlin.math.log2(360.0*240.0/(256.0*span))).toInt().coerceIn(3,19)
                           returnToOsmandMap()
-                          aidl.setMapLocation(center.getDouble("lat"),center.getDouble("lon"),18,0f,true)
+                          aidl.setMapLocation(lat,lon,zoom,0f,true)
                       }
                       reviewDrawOverlay(row)
                   } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
@@ -1975,6 +2022,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.4-review-v0.5.4
+          name: osmand-location-manager-build-15.6.5-review-v0.5.5
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
