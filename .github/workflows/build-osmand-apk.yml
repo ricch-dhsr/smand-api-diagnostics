@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.10 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.10 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.11 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.11 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1748,6 +1748,8 @@ jobs:
                   reviewOverlay?.let { try { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeView(it) } catch(e: Exception) {} }
                   reviewOverlay=null
               }
+              private var reviewMenuX: Int? = null
+              private var reviewMenuY: Int = 80
               private fun reviewDrawOverlay(row: org.json.JSONObject) {
                   reviewCloseOverlay()
                   if (!android.provider.Settings.canDrawOverlays(this)) return
@@ -1767,7 +1769,9 @@ jobs:
                   val rows=reviewRows
                   val index=if(rows==null) 0 else (0 until rows.length()).firstOrNull { rows.getJSONObject(it) === row } ?: 0
                   val pending=reviewPending(row)
-                  control("${index+1}/${rows?.length() ?: 1} "+row.getString("address")) { }
+                  val heading=control("${index+1}/${rows?.length() ?: 1} "+row.getString("address")) { }
+                  panel.removeView(heading)
+                  heading.setBackgroundColor(0xe6222930.toInt())
                   if(pending) {
                       val chosen=reviewCustom!!
                       control("UNSAVED — "+chosen.getString("label")) { }
@@ -1834,15 +1838,71 @@ jobs:
                       reviewActive=null
                   }
                   }
-                  val lp=android.view.WindowManager.LayoutParams(-2,-2,
+                  val density=resources.displayMetrics.density
+                  fun dp(n:Int)=(n*density+0.5f).toInt()
+                  val screen=android.graphics.Rect()
+                  if(android.os.Build.VERSION.SDK_INT>=30) {
+                      val metrics=wm.currentWindowMetrics
+                      val insets=metrics.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                      screen.set(0,0,metrics.bounds.width()-insets.left-insets.right,metrics.bounds.height()-insets.top-insets.bottom)
+                  } else {
+                      val size=android.graphics.Point()
+                      wm.defaultDisplay.getSize(size)
+                      screen.set(0,0,size.x,size.y)
+                  }
+                  val root=android.widget.LinearLayout(this).apply { orientation=1; gravity=android.view.Gravity.CENTER_HORIZONTAL }
+                  val scroll=android.widget.ScrollView(this).apply { addView(panel); isFillViewport=false }
+                  val tab=android.widget.TextView(this).apply {
+                      text="≡"; textSize=18f; gravity=android.view.Gravity.CENTER
+                      setTextColor(android.graphics.Color.WHITE)
+                      contentDescription="Drag review menu"
+                      background=android.graphics.drawable.GradientDrawable().apply {
+                          setColor(0xe6222930.toInt())
+                          cornerRadii=floatArrayOf(0f,0f,0f,0f,dp(6).toFloat(),dp(6).toFloat(),dp(6).toFloat(),dp(6).toFloat())
+                      }
+                  }
+                  val maxWidth=android.view.View.MeasureSpec.makeMeasureSpec(screen.width(),android.view.View.MeasureSpec.AT_MOST)
+                  val unspecified=android.view.View.MeasureSpec.makeMeasureSpec(0,android.view.View.MeasureSpec.UNSPECIFIED)
+                  panel.measure(maxWidth,unspecified)
+                  heading.measure(maxWidth,unspecified)
+                  val width=maxOf(panel.measuredWidth,heading.measuredWidth,dp(64)).coerceAtMost(screen.width())
+                  val exactWidth=android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY)
+                  heading.measure(exactWidth,unspecified)
+                  panel.measure(exactWidth,unspecified)
+                  val tabHeight=dp(24)
+                  val bodyHeight=minOf(panel.measuredHeight,((screen.height()*0.82).toInt()-heading.measuredHeight-tabHeight).coerceAtLeast(dp(48)))
+                  root.addView(heading,android.widget.LinearLayout.LayoutParams(width,-2))
+                  root.addView(scroll,android.widget.LinearLayout.LayoutParams(width,bodyHeight))
+                  root.addView(tab,android.widget.LinearLayout.LayoutParams(dp(64),tabHeight))
+                  val height=heading.measuredHeight+bodyHeight+tabHeight
+                  val maxX=(screen.width()-width).coerceAtLeast(0)
+                  val maxY=(screen.height()-height).coerceAtLeast(0)
+                  val lp=android.view.WindowManager.LayoutParams(width,-2,
                       android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                       android.graphics.PixelFormat.TRANSLUCENT)
-                  lp.gravity=android.view.Gravity.TOP or android.view.Gravity.END
-                  lp.y=80
-                  val scroll=android.widget.ScrollView(this).apply { addView(panel); isFillViewport=false }
-                  lp.height=minOf((resources.displayMetrics.heightPixels*0.82).toInt(), run { panel.measure(android.view.View.MeasureSpec.UNSPECIFIED,android.view.View.MeasureSpec.UNSPECIFIED); panel.measuredHeight })
-                  try { wm.addView(scroll,lp); reviewOverlay=scroll } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+                  lp.gravity=android.view.Gravity.TOP or android.view.Gravity.LEFT
+                  lp.x=(reviewMenuX ?: maxX).coerceIn(0,maxX)
+                  lp.y=reviewMenuY.coerceIn(0,maxY)
+                  var startX=0f; var startY=0f; var originX=0; var originY=0
+                  tab.setOnTouchListener { _,event ->
+                      when(event.actionMasked) {
+                          android.view.MotionEvent.ACTION_DOWN -> {
+                              startX=event.rawX; startY=event.rawY; originX=lp.x; originY=lp.y
+                              true
+                          }
+                          android.view.MotionEvent.ACTION_MOVE -> {
+                              lp.x=(originX+(event.rawX-startX).toInt()).coerceIn(0,maxX)
+                              lp.y=(originY+(event.rawY-startY).toInt()).coerceIn(0,maxY)
+                              reviewMenuX=lp.x; reviewMenuY=lp.y
+                              try { wm.updateViewLayout(root,lp) } catch(e: Exception) {}
+                              true
+                          }
+                          android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> true
+                          else -> false
+                      }
+                  }
+                  try { wm.addView(root,lp); reviewOverlay=root } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
               }
               private var pickerRow: org.json.JSONObject? = null
               private fun reviewPicker(row: org.json.JSONObject) {
@@ -1982,7 +2042,7 @@ jobs:
                   val rows = reviewRows ?: return
                   reviewActive?.let { if(reviewPending(it)) { returnToOsmandMap(); reviewDrawOverlay(it); return } }
                   val names = Array(rows.length()) { i -> rows.getJSONObject(i).getString("address") }
-                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.10")
+                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.11")
                       .setItems(names) { _,i -> reviewDetail(rows.getJSONObject(i)) }
                       .setNegativeButton("Close",null).show()
               }
@@ -2101,7 +2161,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.10"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.11"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2178,6 +2238,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.10-review-v0.5.10-office
+          name: osmand-location-manager-build-15.6.11-review-v0.5.11-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
