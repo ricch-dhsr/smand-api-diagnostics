@@ -1595,6 +1595,117 @@ jobs:
           '''+needle)
           p.write_text(s)
           PYCODE
+      - name: Add offline batch tester v0.1
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re
+          p=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt')
+          s=p.read_text()
+          needle='    override fun onCreate(savedInstanceState: Bundle?) {'
+          assert s.count(needle)==1
+          s=s.replace(needle,r'''
+              private var batchBusy = false
+              private var batchFile: java.io.File? = null
+              private fun batchPick() {
+                  if (!batchBusy) startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                      type = "text/plain"
+                      addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                  },1562)
+              }
+              private fun batchResult(request: Int, result: Int, data: android.content.Intent?) {
+                  if (result != android.app.Activity.RESULT_OK) return
+                  val uri = data?.data ?: return
+                  try {
+                      if (request == 1563) {
+                          val f = batchFile ?: error("No export")
+                          contentResolver.openOutputStream(uri,"wt")!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+                          android.widget.Toast.makeText(this,"Export complete",1).show()
+                          return
+                      }
+                      val queries = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readLines() }.map { it.trim().trimStart('\uFEFF').trim() }.filter { it.isNotBlank() }.distinct()
+                      require(queries.isNotEmpty() && queries.size <= 5000)
+                      val helper = mAidlHelper ?: error("OsmAnd not connected")
+                      require(helper.isTaskerServiceConnected())
+                      val hash = java.security.MessageDigest.getInstance("SHA-256").digest(queries.joinToString("\n").toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+                      val dir = java.io.File(filesDir,"batch_v01_"+hash).apply { mkdirs() }
+                      val status = android.widget.TextView(this).apply { setPadding(24,24,24,24); text = "Preparing" }
+                      val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+                      val dialog = android.app.AlertDialog.Builder(this).setTitle("Offline batch v0.1").setView(status).setNegativeButton("Stop after current",null).setCancelable(false).create()
+                      dialog.show()
+                      dialog.getButton(-2).setOnClickListener { stop.set(true); status.text = "Stopping..." }
+                      batchBusy = true
+                      window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                      Thread {
+                          var failure = ""
+                          var done = 0
+                          try {
+                              for ((i,q) in queries.withIndex()) {
+                                  if (stop.get()) break
+                                  val target = java.io.File(dir,i.toString()+".json")
+                                  if (target.exists()) {
+                                      val old = org.json.JSONObject(target.readText())
+                                      if (old.getString("query")==q && old.getString("status")=="COMPLETE") { done++; continue }
+                                  }
+                                  runOnUiThread { status.text = (i+1).toString()+" / "+queries.size+"\n"+q }
+                                  val start = android.os.SystemClock.elapsedRealtime()
+                                  val latch = java.util.concurrent.CountDownLatch(1)
+                                  val received = java.util.concurrent.atomic.AtomicReference<List<net.osmand.aidlapi.search.SearchResult>?>(null)
+                                  val accepted = helper.experimentalAddressSearch(q,42.503,-72.331,7,100) { rows ->
+                                      received.set(rows?.toList()); latch.countDown()
+                                  }
+                                  val state = if (!accepted) "REJECTED" else if (!latch.await(30,java.util.concurrent.TimeUnit.SECONDS)) "TIMEOUT" else if (received.get()==null) "NULL_CALLBACK" else "COMPLETE"
+                                  val candidates = org.json.JSONArray()
+                                  received.get().orEmpty().forEachIndexed { rank,row ->
+                                      candidates.put(org.json.JSONObject().put("rank",rank+1).put("name",row.localName ?: "").put("type",row.localTypeName ?: "").put("alternate",row.alternateName ?: "").put("lat",row.latitude).put("lon",row.longitude))
+                                  }
+                                  val record = org.json.JSONObject().put("index",i+1).put("query",q).put("status",state).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-start).put("origin_lat",42.503).put("origin_lon",-72.331).put("radius_level",7).put("limit",100).put("candidates",candidates)
+                                  val tmp = java.io.File(dir,i.toString()+".tmp")
+                                  tmp.writeText(record.toString())
+                                  check(tmp.renameTo(target)) { "Checkpoint failed" }
+                                  if (state!="COMPLETE") { failure = state+" at "+q; break }
+                                  done++
+                              }
+                          } catch(e: Exception) { failure = e.toString() }
+                          try {
+                              val out = java.io.File(dir,"results.jsonl")
+                              out.bufferedWriter().use { writer ->
+                                  for (i in queries.indices) {
+                                      val f = java.io.File(dir,i.toString()+".json")
+                                      if (f.exists()) { writer.write(f.readText()); writer.newLine() }
+                                  }
+                              }
+                              batchFile = out
+                          } catch(e: Exception) { failure += " Export: "+e.toString() }
+                          runOnUiThread {
+                              batchBusy = false
+                              window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                              dialog.dismiss()
+                              android.app.AlertDialog.Builder(this).setTitle("Batch results").setMessage(done.toString()+" / "+queries.size+" complete\n"+failure+"\nSelect same input to resume.")
+                                  .setNegativeButton("Close",null).setPositiveButton("Export JSONL") { _,_ ->
+                                      startActivityForResult(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
+                                          type = "application/octet-stream"
+                                          addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                                          putExtra(android.content.Intent.EXTRA_TITLE,"OsmAnd_Batch_v0.1_results.jsonl")
+                                      },1563)
+                                  }.show()
+                          }
+                      }.start()
+                  } catch(e: Exception) { android.widget.Toast.makeText(this,e.toString(),1).show() }
+              }
+          '''+needle)
+          needle='panel.addView(searchButton)'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Offline batch address tester v0.1"; setOnClickListener { batchPick() } })')
+          pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
+          def inject(m):
+              a,b,c=m.group(2,3,4)
+              return m.group(1)+'\n        if ('+a+' == 1562 || '+a+' == 1563) { batchResult('+a+', '+b+', '+c+'); return }\n'
+          s,n=re.subn(pattern,inject,s)
+          assert n==1
+          p.write_text(s)
+          
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -1660,6 +1771,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.1-experimental
+          name: osmand-location-manager-build-15.6.1-batch-v0.1
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
