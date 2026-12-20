@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.11 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.11 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.12 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.12 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1807,7 +1807,7 @@ jobs:
                       dot.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.RED),0,1,0)
                       v.text=dot
                   }
-                      if(reviewSaved[row]!=null) control("✓ Location saved (test)") { }
+                      if(reviewSaved[row]!=null) control("✓ Location saved (experimental DB)") { }
                       control(if(reviewSaved[row]!=null) "Change provider location" else "Select provider location") { reviewChoice(row) }
                       control("Custom location / map") { reviewPicker(row) }
                       control("Details / Street View") {
@@ -1986,6 +1986,119 @@ jobs:
                       }
                   }.setNegativeButton("Cancel") { _,_ -> reviewMap(row,reviewCustom) }.show()
               }
+              private fun reviewPrefs()=getSharedPreferences("office_review_v0512",MODE_PRIVATE)
+              private fun reviewDbFile()=java.io.File(filesDir,"office_experimental.sqlite")
+              private fun reviewDb()=android.database.sqlite.SQLiteDatabase.openDatabase(reviewDbFile().path,null,android.database.sqlite.SQLiteDatabase.OPEN_READWRITE or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+              private fun reviewDigest(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+              private fun reviewDataset()=reviewDigest(reviewRows?.toString() ?: "")
+              private fun reviewKey(row:org.json.JSONObject)=reviewDigest(row.toString())
+              private fun reviewDistance(key:String, fallback:Float)=reviewPrefs().getFloat(key,fallback)
+              private fun reviewError(e:Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+              private fun reviewImportDb() {
+                  if(reviewDbFile().exists()) { Toast.makeText(this,"Working database already exists; export or reset first",Toast.LENGTH_LONG).show(); return }
+                  startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="*/*"; addCategory(Intent.CATEGORY_OPENABLE) },1570)
+              }
+              private fun reviewDbLoaded(result:Int,data:Intent?) {
+                  if(result!=android.app.Activity.RESULT_OK || reviewDbFile().exists()) return
+                  val temp=java.io.File(filesDir,"office_import.tmp")
+                  try {
+                      val uri=data?.data ?: return
+                      contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use { input.copyTo(it) } }
+                      android.database.sqlite.SQLiteDatabase.openDatabase(temp.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READWRITE or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+                          db.rawQuery("PRAGMA integrity_check",null).use { check(it.moveToFirst() && it.getString(0)=="ok") }
+                          db.rawQuery("SELECT id,address,lookup_key,lat,lon,verified_by,verified_date FROM locations LIMIT 1",null).use { }
+                          db.rawQuery("SELECT alias,location_id FROM aliases LIMIT 1",null).use { }
+                          db.execSQL("CREATE TABLE IF NOT EXISTS office_review_history(id INTEGER PRIMARY KEY, dataset TEXT, row_key TEXT, record TEXT)")
+                          db.execSQL("CREATE TABLE IF NOT EXISTS office_review_progress(dataset TEXT,row_key TEXT,status TEXT,PRIMARY KEY(dataset,row_key))")
+                      }
+                      check(temp.renameTo(reviewDbFile()))
+                      reviewRestore()
+                      Toast.makeText(this,"Experimental database ready",Toast.LENGTH_LONG).show()
+                  } catch(e:Exception) { reviewError(e) } finally { temp.delete() }
+              }
+              private fun reviewRestore() {
+                  reviewSaved.clear()
+                  val rows=reviewRows ?: return
+                  if(!reviewDbFile().exists()) return
+                  reviewDb().use { db ->
+                      for(i in 0 until rows.length()) {
+                          val row=rows.getJSONObject(i)
+                          db.rawQuery("SELECT record FROM office_review_history WHERE dataset=? AND row_key=? ORDER BY id DESC LIMIT 1",arrayOf(reviewDataset(),reviewKey(row))).use { c ->
+                              if(c.moveToFirst()) reviewSaved[row]=org.json.JSONObject(c.getString(0)).getJSONObject("selected")
+                          }
+                      }
+                  }
+              }
+              private fun reviewStatus(row:org.json.JSONObject):String {
+                  if(reviewSaved[row]!=null) return "Saved"
+                  if(!reviewDbFile().exists()) return "Unreviewed"
+                  return reviewDb().use { db -> db.rawQuery("SELECT status FROM office_review_progress WHERE dataset=? AND row_key=?",arrayOf(reviewDataset(),reviewKey(row))).use { c -> if(c.moveToFirst()) c.getString(0) else "Unreviewed" } }
+              }
+              private fun reviewNorm(value:String):String {
+                  var k=value.lowercase(java.util.Locale.US).replace(Regex("\\bma(?:ssachusetts)?\\b.*$"),"").replace(Regex("[^a-z0-9 ]")," ").trim().replace(Regex("\\s+")," ")
+                  for((a,b) in mapOf("st" to "street","rd" to "road","hwy" to "highway","dr" to "drive","ave" to "avenue","ln" to "lane","cir" to "circle","ct" to "court","pl" to "place")) k=k.replace(Regex("\\b"+a+"\\b"),b)
+                  return k.replace(Regex("\\bnorth orange$"),"orange")
+              }
+              private fun reviewCommit(row:org.json.JSONObject,chosen:org.json.JSONObject,record:org.json.JSONObject) {
+                  check(reviewDbFile().exists()) { "Import experimental database first" }
+                  val address=row.getString("address")
+                  val key=reviewNorm(address)
+                  val lat=chosen.getDouble("lat"); val lon=chosen.getDouble("lon")
+                  require(lat in 41.0..44.0 && lon in -74.0..-69.0)
+                  reviewDb().use { db ->
+                      db.setForeignKeyConstraintsEnabled(true)
+                      db.beginTransaction()
+                      try {
+                          val ids=mutableSetOf<Long>()
+                          db.rawQuery("SELECT id FROM locations WHERE lookup_key=? OR address=? UNION SELECT location_id FROM aliases WHERE alias=? OR alias=?",arrayOf(key,address,address,key)).use { c -> while(c.moveToNext()) ids.add(c.getLong(0)) }
+                          check(ids.size<=1) { "Ambiguous existing address; merge review required" }
+                          val date=java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(java.util.Date())
+                          val id=if(ids.isEmpty()) {
+                              val v=android.content.ContentValues().apply { put("address",address); put("lookup_key",key); put("lat",lat); put("lon",lon); put("verified_by","Office experimental"); put("verified_date",date) }
+                              db.insertOrThrow("locations",null,v)
+                          } else {
+                              val existing=ids.first()
+                              db.rawQuery("SELECT lat,lon,verified_by,verified_date FROM locations WHERE id=?",arrayOf(existing.toString())).use { c -> check(c.moveToFirst()); record.put("previous",org.json.JSONObject().put("lat",c.getDouble(0)).put("lon",c.getDouble(1)).put("verified_by",c.getString(2)).put("verified_date",c.getString(3))) }
+                              db.execSQL("UPDATE locations SET lat=?,lon=?,verified_by=?,verified_date=? WHERE id=?",arrayOf(lat,lon,"Office experimental",date,existing))
+                              existing
+                          }
+                          record.put("location_id",id)
+                          db.execSQL("INSERT OR IGNORE INTO aliases(alias,location_id) VALUES(?,?)",arrayOf(address,id))
+                          db.execSQL("INSERT INTO office_review_history(dataset,row_key,record) VALUES(?,?,?)",arrayOf(reviewDataset(),reviewKey(row),record.toString()))
+                          db.execSQL("INSERT OR REPLACE INTO office_review_progress VALUES(?,?,?)",arrayOf(reviewDataset(),reviewKey(row),"Saved"))
+                          db.setTransactionSuccessful()
+                      } finally { db.endTransaction() }
+                  }
+              }
+              private fun reviewSettings() {
+                  val panel=android.widget.LinearLayout(this).apply { orientation=1; setPadding(20,12,20,12) }
+                  val keys=listOf("provider_m","corroboration_m","nearby_m","stack_m")
+                  val defaults=listOf(10f,30f,30f,5f)
+                  val labels=listOf("Provider separation (future processor)","Known-good corroboration (future processor)","Nearby radius (future markers)","Marker stacking distance")
+                  val fields=keys.mapIndexed { i,k ->
+                      panel.addView(android.widget.TextView(this).apply { text=labels[i]+" (m)" })
+                      android.widget.EditText(this).apply { inputType=8194; setText(reviewDistance(k,defaults[i]).toString()); panel.addView(this) }
+                  }
+                  android.app.AlertDialog.Builder(this).setTitle("Review settings").setView(panel).setPositiveButton("Save") { _,_ ->
+                      try { val values=fields.map { it.text.toString().toFloat() }; require(values.all { it.isFinite() && it>=0f && it<=1000f }); val edit=reviewPrefs().edit(); keys.forEachIndexed { i,k -> edit.putFloat(k,values[i]) }; check(edit.commit()) } catch(e:Exception) { reviewError(e) }
+                  }.setNegativeButton("Cancel",null).show()
+              }
+              private fun reviewDatabaseMenu() {
+                  val exists=reviewDbFile().exists()
+                  val options=if(exists) arrayOf("Export working database","Reset working database") else arrayOf("Import original database (copy)")
+                  android.app.AlertDialog.Builder(this).setTitle(if(exists) "Experimental database active" else "No experimental database").setItems(options) { _,i ->
+                      if(!exists) reviewImportDb()
+                      else if(i==0) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply { type="application/octet-stream"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE,"Oil_Route_Experimental.sqlite") },1571)
+                      else android.app.AlertDialog.Builder(this).setTitle("Reset experimental database?").setMessage("Export a backup first. All experimental database changes will be removed. Original source remains untouched.").setPositiveButton("Reset") { _,_ ->
+                          reviewCloseOverlay(); reviewActive=null; reviewCustom=null; reviewSaved.clear()
+                          android.database.sqlite.SQLiteDatabase.deleteDatabase(reviewDbFile())
+                      }.setNegativeButton("Cancel",null).show()
+                  }.show()
+              }
+              private fun reviewDbExport(result:Int,data:Intent?) {
+                  if(result!=android.app.Activity.RESULT_OK) return
+                  try { val uri=data?.data ?: return; reviewDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(FULL)",null).use { it.moveToFirst() } }; contentResolver.openOutputStream(uri)!!.use { out -> reviewDbFile().inputStream().use { it.copyTo(out) } } } catch(e:Exception) { reviewError(e) }
+              }
               private val reviewSaved=java.util.IdentityHashMap<org.json.JSONObject,org.json.JSONObject>()
               private var reviewOptions=false
               private fun reviewPending(row: org.json.JSONObject): Boolean = reviewCustom!=null && reviewCustom !== reviewSaved[row]
@@ -1994,7 +2107,7 @@ jobs:
                   val chosen=reviewCustom ?: return
                   try {
                       val record=org.json.JSONObject().put("timestamp_ms",System.currentTimeMillis()).put("address",row.getString("address")).put("selected",chosen).put("evidence",row)
-                      java.io.File(filesDir,"review_v056_decisions.jsonl").appendText(record.toString()+"\n")
+                      reviewCommit(row,chosen,record)
                       reviewSaved[row]=chosen
                       if(advance) {
                           reviewMove(1)
@@ -2005,9 +2118,9 @@ jobs:
               private fun reviewExport(result: Int,data: Intent?) {
                   if(result!=android.app.Activity.RESULT_OK) return
                   try {
-                      val file=java.io.File(filesDir,"review_v056_decisions.jsonl")
+                      check(reviewDbFile().exists()) { "No experimental database" }
                       val uri=data?.data ?: return
-                      contentResolver.openOutputStream(uri)!!.use { out -> if(file.exists()) file.inputStream().use { it.copyTo(out) } }
+                      contentResolver.openOutputStream(uri)!!.use { out -> reviewDb().use { db -> db.rawQuery("SELECT record FROM office_review_history ORDER BY id",null).use { c -> while(c.moveToNext()) out.write((c.getString(0)+"\n").toByteArray(Charsets.UTF_8)) } } }
                       Toast.makeText(this,"Test decisions exported",Toast.LENGTH_SHORT).show()
                   } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
               }
@@ -2016,6 +2129,7 @@ jobs:
                   val current=reviewActive ?: return
                   if(reviewPending(current)) return
                   val i=(0 until rows.length()).firstOrNull { rows.getJSONObject(it) === current } ?: return
+                  if(delta>0 && reviewSaved[current]==null && reviewDbFile().exists()) reviewDb().use { db -> db.execSQL("INSERT OR REPLACE INTO office_review_progress VALUES(?,?,?)",arrayOf(reviewDataset(),reviewKey(current),"Skipped")) }
                   val next=i+delta
                   if(next !in 0 until rows.length()) return
                   reviewMap(rows.getJSONObject(next),reviewSaved[rows.getJSONObject(next)])
@@ -2035,15 +2149,20 @@ jobs:
                       if(reviewActive?.let { reviewPending(it) } == true) return
                       reviewSaved.clear()
                       reviewRows = org.json.JSONArray(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+                      reviewActive=null; reviewCustom=null
+                      check(reviewPrefs().edit().putString("rows",reviewRows.toString()).commit())
+                      reviewRestore()
                       reviewList()
                   } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
               }
               private fun reviewList() {
+                  if(reviewRows==null) { reviewRows=reviewPrefs().getString("rows",null)?.let { org.json.JSONArray(it) }; reviewRestore() }
                   val rows = reviewRows ?: return
                   reviewActive?.let { if(reviewPending(it)) { returnToOsmandMap(); reviewDrawOverlay(it); return } }
-                  val names = Array(rows.length()) { i -> rows.getJSONObject(i).getString("address") }
-                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.11")
+                  val names = Array(rows.length()) { i -> val row=rows.getJSONObject(i); reviewStatus(row)+" — "+row.getString("address") }
+                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.12")
                       .setItems(names) { _,i -> reviewDetail(rows.getJSONObject(i)) }
+                      .setNeutralButton("Resume last") { _,_ -> val i=reviewPrefs().getInt("index_"+reviewDataset(),0).coerceIn(0,(rows.length()-1).coerceAtLeast(0)); if(rows.length()>0) reviewDetail(rows.getJSONObject(i)) }
                       .setNegativeButton("Close",null).show()
               }
               private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null, recenter: Boolean = true) {
@@ -2053,6 +2172,7 @@ jobs:
                       if (reviewActive !== row) { reviewHidden.clear(); reviewCustom=null }
                       reviewCustom=custom
                       reviewActive=row
+                      reviewRows?.let { rows -> val i=(0 until rows.length()).firstOrNull { rows.getJSONObject(it) === row }; if(i!=null) reviewPrefs().edit().putInt("index_"+reviewDataset(),i).commit() }
                       val pts = row.getJSONArray("points")
                       val visible=(0 until pts.length()).map { pts.getJSONObject(it) }.filter { it.getString("color") !in reviewHidden }.toMutableList()
                       if(custom!=null) visible.add(custom)
@@ -2061,7 +2181,7 @@ jobs:
                           val group=if(reviewStack && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
                               val d=FloatArray(1)
                               android.location.Location.distanceBetween(pt.getDouble("lat"),pt.getDouble("lon"),other.getDouble("lat"),other.getDouble("lon"),d)
-                              d[0]<=5f && other.getString("color")!="#df4040"
+                              d[0]<=reviewDistance("stack_m",5f) && other.getString("color")!="#df4040"
                           } } else null
                           if(group==null) groups.add(mutableListOf(pt)) else group.add(pt)
                       }
@@ -2127,7 +2247,7 @@ jobs:
                   button("Enable floating review permission") {
                       startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:"+packageName)))
                   }
-                  button("Show all markers in OsmAnd") { reviewMap(row) }
+                  button("Show all markers in OsmAnd") { reviewMap(row,reviewSaved[row]) }
                   for (i in 0 until pts.length()) {
                       val pt=pts.getJSONObject(i)
                       val label=pt.getString("label")
@@ -2161,10 +2281,10 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.11"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.12"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
-          s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
+          s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1570) { reviewDbLoaded('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1571) { reviewDbExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
           assert n==1
           p.write_text(s)
           manifest=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/AndroidManifest.xml')
@@ -2238,6 +2358,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.11-review-v0.5.11-office
+          name: osmand-location-manager-build-15.6.12-review-v0.5.12-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
