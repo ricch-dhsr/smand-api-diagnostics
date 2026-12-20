@@ -1734,6 +1734,80 @@ jobs:
           s=s.replace(needle,r'''
               private val reviewLayer = "provider_review_v053"
               private var reviewRows: org.json.JSONArray? = null
+              private var reviewOverlay: android.view.View? = null
+              private var reviewActive: org.json.JSONObject? = null
+              private val reviewHidden = mutableSetOf<String>()
+              private var reviewExpanded = true
+              private fun reviewCloseOverlay() {
+                  reviewOverlay?.let { try { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeView(it) } catch(e: Exception) {} }
+                  reviewOverlay=null
+              }
+              private fun reviewDrawOverlay(row: org.json.JSONObject) {
+                  reviewCloseOverlay()
+                  if (!android.provider.Settings.canDrawOverlays(this)) return
+                  val wm=getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+                  val panel=android.widget.LinearLayout(this).apply {
+                      orientation=1
+                      setPadding(8,6,8,6)
+                      setBackgroundColor(0xe6222930.toInt())
+                  }
+                  fun control(label: String, action: () -> Unit): android.widget.TextView {
+                      val v=android.widget.TextView(this).apply {
+                          text=label; textSize=13f; setTextColor(android.graphics.Color.WHITE)
+                          setPadding(12,10,12,10); setOnClickListener { action() }
+                      }
+                      panel.addView(v); return v
+                  }
+                  control(row.getString("address")) { reviewExpanded=!reviewExpanded; reviewDrawOverlay(row) }
+                  val pts=row.getJSONArray("points")
+                  val groups=(0 until pts.length()).map { pts.getJSONObject(it) }.groupBy { it.getString("color") }
+                  for ((color,items) in groups) {
+                      val label=items.first().getString("label")
+                      val v=control((if (color in reviewHidden) "○ " else "● ")+label+(if(items.size>1) " ("+items.size+")" else "")) {
+                          if (!reviewHidden.add(color)) reviewHidden.remove(color)
+                          reviewMap(row,null,false)
+                      }
+                      v.setTextColor(android.graphics.Color.parseColor(color))
+                      v.alpha=if(color in reviewHidden) 0.4f else 1f
+                      v.setOnLongClickListener {
+                          val pt=items.first()
+                          mAidlHelper?.setMapLocation(pt.getDouble("lat"),pt.getDouble("lon"),19,0f,true)
+                          true
+                      }
+                  }
+                  control("Restore all") { reviewHidden.clear(); reviewMap(row,null,false) }
+                  if(reviewExpanded) {
+                      control("Previous") { reviewMove(-1) }
+                      control("Next / Skip") { reviewMove(1) }
+                      control("Details / Street View") {
+                          reviewCloseOverlay()
+                          startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                          reviewDetail(row)
+                      }
+                      control("Center markers") { reviewMap(row) }
+                  }
+                  control("Close review") {
+                      reviewCloseOverlay()
+                      mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap()
+                      reviewActive=null
+                  }
+                  val lp=android.view.WindowManager.LayoutParams(-2,-2,
+                      android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      android.graphics.PixelFormat.TRANSLUCENT)
+                  lp.gravity=android.view.Gravity.TOP or android.view.Gravity.END
+                  lp.y=80
+                  try { wm.addView(panel,lp); reviewOverlay=panel } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+              }
+              private fun reviewMove(delta: Int) {
+                  val rows=reviewRows ?: return
+                  val current=reviewActive ?: return
+                  val i=(0 until rows.length()).firstOrNull { rows.getJSONObject(it) === current } ?: return
+                  val next=i+delta
+                  if(next !in 0 until rows.length()) return
+                  reviewMap(rows.getJSONObject(next))
+              }
+
               private fun reviewPick() {
                   startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                       type = "*/*"
@@ -1755,15 +1829,18 @@ jobs:
                       .setItems(names) { _,i -> reviewDetail(rows.getJSONObject(i)) }
                       .setNegativeButton("Close",null).show()
               }
-              private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null) {
+              private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null, recenter: Boolean = true) {
                   try {
                       val aidl = mAidlHelper ?: error("OsmAnd not connected")
                       check(aidl.isTaskerServiceConnected())
+                      if (reviewActive !== row) reviewHidden.clear()
+                      reviewActive=row
                       val pts = row.getJSONArray("points")
                       aidl.removeMapLayer(reviewLayer)
                       check(aidl.addMapLayer(reviewLayer,"Provider review",6f,null,false))
                       for (i in 0 until (pts.length() + (if (custom == null) 0 else 1))) {
                           val pt = if (i < pts.length()) pts.getJSONObject(i) else custom!!
+                          if (pt.getString("color") in reviewHidden) continue
                           val label = pt.getString("label")
                           check(aidl.addMapPoint(reviewLayer,"review_"+i,"",label,label,
                               android.graphics.Color.parseColor(pt.getString("color")),
@@ -1771,8 +1848,11 @@ jobs:
                       }
                       val center = custom ?: pts.getJSONObject(0)
                       aidl.refreshMap()
-                      returnToOsmandMap()
-                      aidl.setMapLocation(center.getDouble("lat"),center.getDouble("lon"),18,0f,true)
+                      if(recenter) {
+                          returnToOsmandMap()
+                          aidl.setMapLocation(center.getDouble("lat"),center.getDouble("lon"),18,0f,true)
+                      }
+                      reviewDrawOverlay(row)
                   } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
               }
               private fun reviewDetail(row: org.json.JSONObject) {
@@ -1782,6 +1862,9 @@ jobs:
                       panel.addView(android.widget.Button(this).apply { text=label; setOnClickListener { action() } })
                   }
                   panel.addView(android.widget.TextView(this).apply { text=row.getString("reason")+"\n"+row.getJSONObject("distances").toString(2) })
+                  button("Enable floating review permission") {
+                      startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:"+packageName)))
+                  }
                   button("Show all markers in OsmAnd") { reviewMap(row) }
                   for (i in 0 until pts.length()) {
                       val pt=pts.getJSONObject(i)
@@ -1821,6 +1904,11 @@ jobs:
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n',s)
           assert n==1
           p.write_text(s)
+          manifest=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/AndroidManifest.xml')
+          m=manifest.read_text()
+          if 'android.permission.SYSTEM_ALERT_WINDOW' not in m:
+              m=m.replace('<application','<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />\n    <application',1)
+              manifest.write_text(m)
           PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -1887,6 +1975,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.3-review-v0.5.3
+          name: osmand-location-manager-build-15.6.4-review-v0.5.4
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
