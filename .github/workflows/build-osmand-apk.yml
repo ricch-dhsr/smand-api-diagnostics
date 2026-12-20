@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.9 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.9 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.10 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.10 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1760,7 +1760,7 @@ jobs:
                   fun control(label: String, action: () -> Unit): android.widget.TextView {
                       val v=android.widget.TextView(this).apply {
                           text=label; textSize=14f; setTextColor(android.graphics.Color.WHITE)
-                          setPadding(12,14,12,14); minHeight=(40*resources.displayMetrics.density).toInt(); gravity=android.view.Gravity.CENTER_VERTICAL; setOnClickListener { action() }
+                          setPadding(12,18,12,18); minHeight=(50*resources.displayMetrics.density).toInt(); gravity=android.view.Gravity.CENTER_VERTICAL; setOnClickListener { action() }
                       }
                       panel.addView(v); return v
                   }
@@ -1982,7 +1982,7 @@ jobs:
                   val rows = reviewRows ?: return
                   reviewActive?.let { if(reviewPending(it)) { returnToOsmandMap(); reviewDrawOverlay(it); return } }
                   val names = Array(rows.length()) { i -> rows.getJSONObject(i).getString("address") }
-                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.9")
+                  android.app.AlertDialog.Builder(this).setTitle("Address review v0.5.10")
                       .setItems(names) { _,i -> reviewDetail(rows.getJSONObject(i)) }
                       .setNegativeButton("Close",null).show()
               }
@@ -2101,7 +2101,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.9"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.10"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2178,6 +2178,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.9-review-v0.5.9-office
+          name: osmand-location-manager-build-15.6.10-review-v0.5.10-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
