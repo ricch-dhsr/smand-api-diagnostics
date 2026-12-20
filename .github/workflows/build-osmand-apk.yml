@@ -1741,6 +1741,9 @@ jobs:
               private var reviewStack = true
               private var reviewCustom: org.json.JSONObject? = null
               private var reviewExportPending = false
+              private val reviewSelectedLayer = "provider_review_selected_v057"
+              private var reviewDetailsDialog: android.app.AlertDialog? = null
+              private fun reviewDismissDetails() { reviewDetailsDialog?.dismiss(); reviewDetailsDialog=null }
               private fun reviewCloseOverlay() {
                   reviewOverlay?.let { try { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeView(it) } catch(e: Exception) {} }
                   reviewOverlay=null
@@ -1756,8 +1759,8 @@ jobs:
                   }
                   fun control(label: String, action: () -> Unit): android.widget.TextView {
                       val v=android.widget.TextView(this).apply {
-                          text=label; textSize=13f; setTextColor(android.graphics.Color.WHITE)
-                          setPadding(12,10,12,10); setOnClickListener { action() }
+                          text=label; textSize=14f; setTextColor(android.graphics.Color.WHITE)
+                          setPadding(12,14,12,14); minHeight=(40*resources.displayMetrics.density).toInt(); gravity=android.view.Gravity.CENTER_VERTICAL; setOnClickListener { action() }
                       }
                       panel.addView(v); return v
                   }
@@ -1782,11 +1785,20 @@ jobs:
                           true
                       }
                   }
+                  reviewCustom?.let { selected ->
+                      val v=control("● "+selected.getString("label")) {
+                          mAidlHelper?.setMapLocation(selected.getDouble("lat"),selected.getDouble("lon"),0,0f,true)
+                      }
+                      val dot=android.text.SpannableString(v.text)
+                      dot.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.RED),0,1,0)
+                      v.text=dot
+                  }
                   control("Restore all") { reviewHidden.clear(); reviewMap(row,reviewCustom,false) }
                   if(reviewExpanded) {
                       control("Select location") {
                           reviewChoice(row)
                       }
+                      control("Custom location / paste") { reviewManual(row) }
                       control("Confirm & Next") { reviewConfirm(row) }
                       control("Export decisions") {
                           reviewCloseOverlay()
@@ -1808,7 +1820,7 @@ jobs:
                   }
                   control("Close review") {
                       reviewCloseOverlay()
-                      mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap()
+                      mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.removeMapLayer(reviewSelectedLayer); mAidlHelper?.refreshMap()
                       reviewActive=null
                   }
                   val lp=android.view.WindowManager.LayoutParams(-2,-2,
@@ -1817,9 +1829,37 @@ jobs:
                       android.graphics.PixelFormat.TRANSLUCENT)
                   lp.gravity=android.view.Gravity.TOP or android.view.Gravity.END
                   lp.y=80
-                  try { wm.addView(panel,lp); reviewOverlay=panel } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+                  val scroll=android.widget.ScrollView(this).apply { addView(panel); isFillViewport=false }
+                  lp.height=minOf((resources.displayMetrics.heightPixels*0.82).toInt(), run { panel.measure(android.view.View.MeasureSpec.UNSPECIFIED,android.view.View.MeasureSpec.UNSPECIFIED); panel.measuredHeight })
+                  try { wm.addView(scroll,lp); reviewOverlay=scroll } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show() }
+              }
+              private fun reviewManual(row: org.json.JSONObject) {
+                  reviewDismissDetails()
+                  reviewCloseOverlay()
+                  startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                  val field=android.widget.EditText(this).apply { hint="Latitude,longitude"; setSingleLine(true) }
+                  val panel=android.widget.LinearLayout(this).apply { orientation=1; setPadding(20,12,20,12) }
+                  panel.addView(android.widget.TextView(this).apply { text="In OsmAnd long-press the desired point, copy its coordinates, then return here and paste. Use decimal latitude,longitude." })
+                  panel.addView(field)
+                  panel.addView(android.widget.Button(this).apply { text="Paste coordinates"; setOnClickListener {
+                      val cb=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                      field.setText(cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: "")
+                  } })
+                  android.app.AlertDialog.Builder(this).setTitle("Custom delivery location").setView(panel)
+                      .setNeutralButton("Return to map") { _,_ -> returnToOsmandMap(); reviewDrawOverlay(row) }
+                      .setNegativeButton("Cancel") { _,_ -> returnToOsmandMap(); reviewDrawOverlay(row) }
+                      .setPositiveButton("Preview") { _,_ ->
+                          try {
+                              val xy=field.text.toString().trim().split(","); require(xy.size==2)
+                              val lat=xy[0].trim().toDouble(); val lon=xy[1].trim().toDouble()
+                              require(lat in -90.0..90.0 && lon in -180.0..180.0)
+                              returnToOsmandMap()
+                              reviewMap(row,org.json.JSONObject().put("label","Selected: Custom location").put("source_label","Manual").put("color","#df4040").put("lat",lat).put("lon",lon),false)
+                          } catch(e: Exception) { Toast.makeText(this,"Invalid decimal coordinates",Toast.LENGTH_LONG).show(); reviewManual(row) }
+                      }.show()
               }
               private fun reviewChoice(row: org.json.JSONObject) {
+                  reviewDismissDetails()
                   reviewCloseOverlay()
                   startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                   val pts=row.getJSONArray("points")
@@ -1828,7 +1868,7 @@ jobs:
                       if(i<pts.length()) {
                           val chosen=org.json.JSONObject(pts.getJSONObject(i).toString())
                           chosen.put("source_label",chosen.getString("label")).put("label","Selected: "+chosen.getString("label")).put("color","#df4040")
-                          reviewMap(row,chosen)
+                          returnToOsmandMap(); reviewMap(row,chosen,false)
                       } else {
                           val field=android.widget.EditText(this).apply { hint="Latitude,longitude"; setSingleLine(true) }
                           android.app.AlertDialog.Builder(this).setTitle("Custom delivery location").setView(field)
@@ -1844,6 +1884,7 @@ jobs:
                   }.setNegativeButton("Cancel") { _,_ -> reviewMap(row,reviewCustom) }.show()
               }
               private fun reviewConfirm(row: org.json.JSONObject) {
+                  reviewDismissDetails()
                   val chosen=reviewCustom
                   if(chosen==null) { Toast.makeText(this,"Select a location first",Toast.LENGTH_SHORT).show(); return }
                   reviewCloseOverlay()
@@ -1918,8 +1959,11 @@ jobs:
                           } } else null
                           if(group==null) groups.add(mutableListOf(pt)) else group.add(pt)
                       }
+                      reviewDismissDetails()
+                      aidl.removeMapLayer(reviewSelectedLayer)
                       aidl.removeMapLayer(reviewLayer)
                       check(aidl.addMapLayer(reviewLayer,"Provider review",6f,null,true))
+                      if(custom!=null) check(aidl.addMapLayer(reviewSelectedLayer,"Selected delivery location",7f,null,true))
                       for ((idx,group) in groups.withIndex()) {
                           val pt=group.first()
                           val label=group.joinToString(" / ") { it.getString("label") }
@@ -1947,7 +1991,7 @@ jobs:
                           val uri=androidx.core.content.FileProvider.getUriForFile(this,"net.osmand.osmandapidemo.fileprovider",file)
                           grantUriPermission("net.osmand.plus",uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
                           grantUriPermission("net.osmand",uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                          check(aidl.addMapPoint(reviewLayer,"review_"+idx,"",label,label,
+                          check(aidl.addMapPoint(if(pt.getString("color")=="#df4040") reviewSelectedLayer else reviewLayer,"review_"+idx,"",label,label,
                               android.graphics.Color.parseColor(pt.getString("color")),
                               ALatLon(pt.getDouble("lat"),pt.getDouble("lon")),
                               group.map { it.getString("label")+" "+it.getDouble("lat")+","+it.getDouble("lon") },
@@ -2004,7 +2048,8 @@ jobs:
                       } catch(e: Exception) { Toast.makeText(this,"Invalid coordinates",Toast.LENGTH_LONG).show() }
                   }
                   val scroll=android.widget.ScrollView(this).apply { addView(panel) }
-                  android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(scroll)
+                  reviewDismissDetails()
+                  reviewDetailsDialog=android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(scroll)
                       .setNegativeButton("Back") { _,_ -> reviewList() }.show()
               }
           '''+needle)
@@ -2087,6 +2132,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.6-review-v0.5.6
+          name: osmand-location-manager-build-15.6.7-review-v0.5.7
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
