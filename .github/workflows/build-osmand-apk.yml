@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.17 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.17 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.18 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.18 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -1777,7 +1777,13 @@ jobs:
                   val heading=control("${index+1}/${rows?.length() ?: 1} "+row.getString("address")) { }
                   panel.removeView(heading)
                   heading.setBackgroundColor(0xe6222930.toInt())
-                  if(pending) {
+                  if(reviewMergePair!=null) {
+                      val merge=reviewMergePair!!
+                      control("KEEP 1 — "+merge.first.getString("label")) { }.setTextColor(0xff69d391.toInt())
+                      control("MERGE 2 — "+merge.second.getString("label")) { }.setTextColor(0xffff899a.toInt())
+                      control("Confirm merge") { reviewMergePair=null; reviewCloseOverlay(); startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); reviewManageConfirm(row,merge.first,merge.second,"merge") }
+                      control("Cancel merge") { reviewMergePair=null; reviewMap(row,reviewSaved[row],true) }
+                  } else if(pending) {
                       val chosen=reviewCustom!!
                       control("UNSAVED — "+chosen.getString("label")) { }
                       control(String.format(java.util.Locale.US,"%.5f, %.5f",chosen.getDouble("lat"),chosen.getDouble("lon"))) { }
@@ -2204,7 +2210,7 @@ jobs:
                   try {
                       reviewDb().use { db ->
                           db.rawQuery("SELECT record FROM office_review_history ORDER BY id DESC",null).use { c -> while(c.moveToNext()) { val r=org.json.JSONObject(c.getString(0)); if(r.optLong("location_id",-1)==id) lines.add(r.optString("address")+"\n"+r.optJSONObject("previous")+"\nSelected: "+r.optJSONObject("selected")) } }
-                          db.rawQuery("SELECT name FROM sqlite_master WHERE name='office_location_history'",null).use { c -> if(c.moveToFirst()) db.rawQuery("SELECT record FROM office_location_history ORDER BY id DESC",null).use { h -> while(h.moveToNext()) { val r=org.json.JSONObject(h.getString(0)); if(r.optLong("target",-1)==id) lines.add(r.toString(2)) } } }
+                          db.rawQuery("SELECT name FROM sqlite_master WHERE name='office_location_history'",null).use { c -> if(c.moveToFirst()) db.rawQuery("SELECT record FROM office_location_history ORDER BY id DESC",null).use { h -> while(h.moveToNext()) { val r=org.json.JSONObject(h.getString(0)); if(r.optLong("target",-1)==id) lines.add(java.util.Date(r.optLong("timestamp_ms")).toString()+" — "+r.optString("mode")+"\n"+(r.optJSONArray("before")?.let { a -> (0 until a.length()).joinToString("\n") { i -> val p=a.getJSONObject(i); p.optString("address")+" (#"+p.optLong("id")+")\n"+p.optString("lat")+", "+p.optString("lon")+"\nAliases: "+p.optJSONArray("aliases") } } ?: ("Previous: "+r.optString("old","—")+"\nNew: "+r.optString("new","—")))) } } }
                       }
                       android.app.AlertDialog.Builder(this).setTitle("Location history").setMessage(if(lines.isEmpty()) "No experimental history" else lines.joinToString("\n\n")).setPositiveButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
                   } catch(e:Exception) { reviewError(e) }
@@ -2247,20 +2253,88 @@ jobs:
                   if(points.isEmpty()) { Toast.makeText(this,"No nearby known-good locations",Toast.LENGTH_LONG).show(); return }
                   android.app.AlertDialog.Builder(this).setTitle("Manage known-good locations").setItems(points.map { reviewShort(it)+" — "+it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,i ->
                       val pt=points[i]
-                      android.app.AlertDialog.Builder(this).setTitle(pt.getString("label")).setItems(arrayOf("Merge another location into this one","Delete this location","Relocate to saved selection","Add current address as alias","Location details / aliases","View on map")) { _,action ->
+                      android.app.AlertDialog.Builder(this).setTitle(pt.getString("label")).setItems(arrayOf("Merge another location into this one","Delete this location","Relocate to saved selection","Add current address as alias","Location details / aliases","View on map","Undo latest merge")) { _,action ->
                           when(action) {
                               0 -> {
                                   val others=points.filter { it.getLong("location_id")!=pt.getLong("location_id") }
-                                  android.app.AlertDialog.Builder(this).setTitle("Choose duplicate to merge").setItems(others.map { reviewShort(it)+" — "+it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,j -> reviewManageConfirm(row,pt,others[j],"merge") }.show()
+                                  android.app.AlertDialog.Builder(this).setTitle("Choose duplicate to merge").setItems(others.map { reviewShort(it)+" — "+it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,j -> reviewMergePreview(row,pt,others[j]) }.show()
                               }
                               1 -> reviewManageConfirm(row,pt,null,"delete")
                               2 -> { val selected=reviewSaved[row]; if(selected==null) Toast.makeText(this,"Save a selected location first",Toast.LENGTH_LONG).show() else reviewManageConfirm(row,pt,selected,"relocate") }
                               3 -> reviewManageConfirm(row,pt,null,"alias")
                               4 -> reviewLocationDetails(row,pt)
+                              6 -> reviewUndoMerge(row,pt)
                               5 -> { reviewMap(row,reviewSaved[row],false); mAidlHelper?.setMapLocation(pt.getDouble("lat"),pt.getDouble("lon"),19,0f,true) }
                           }
                       }.setNegativeButton("Back") { _,_ -> reviewManage(row) }.show()
                   }.setNegativeButton("Return to map") { _,_ -> reviewMap(row,reviewSaved[row],false) }.show()
+              }
+              private fun reviewSnapshot(db:android.database.sqlite.SQLiteDatabase,id:Long):org.json.JSONObject {
+                  val obj=org.json.JSONObject()
+                  db.rawQuery("SELECT * FROM locations WHERE id=?",arrayOf(id.toString())).use { c ->
+                      check(c.moveToFirst()) { "Location missing" }
+                      for(k in 0 until c.columnCount) obj.put(c.getColumnName(k),when(c.getType(k)) {
+                          0 -> org.json.JSONObject.NULL
+                          1 -> c.getLong(k)
+                          2 -> c.getDouble(k)
+                          else -> c.getString(k)
+                      })
+                  }
+                  val aliases=org.json.JSONArray()
+                  db.rawQuery("SELECT alias FROM aliases WHERE location_id=? ORDER BY alias",arrayOf(id.toString())).use { c -> while(c.moveToNext()) aliases.put(c.getString(0)) }
+                  return obj.put("aliases",aliases)
+              }
+              private fun reviewUndoMerge(row:org.json.JSONObject,pt:org.json.JSONObject) {
+                  val id=pt.getLong("location_id")
+                  try {
+                      val entry=reviewDb().use { db -> db.rawQuery("SELECT id,record FROM office_location_history ORDER BY id DESC LIMIT 1",null).use { c ->
+                          check(c.moveToFirst()) { "No merge history" }; Pair(c.getLong(0),org.json.JSONObject(c.getString(1)))
+                      } }
+                      val rec=entry.second
+                      check(rec.optString("mode")=="merge" && rec.optInt("snapshot_version")==2 && rec.optLong("target")==id) { "Only the latest management operation, a new-format merge into this location, can be undone" }
+                      val before=rec.getJSONArray("before")
+                      val removed=before.getJSONObject(1)
+                      android.app.AlertDialog.Builder(this).setTitle("Undo merge?").setMessage("Restore "+removed.getString("address")+" and both original alias lists. Affected review decisions will require review again.").setNegativeButton("Cancel") { _,_ -> reviewLocationDetails(row,pt) }.setPositiveButton("Undo merge") { _,_ ->
+                          try {
+                              reviewDb().use { db ->
+                                  db.setForeignKeyConstraintsEnabled(true); db.beginTransaction()
+                                  try {
+                                      db.rawQuery("SELECT max(id) FROM office_location_history",null).use { c -> c.moveToFirst(); check(c.getLong(0)==entry.first) { "Later management changes exist" } }
+                                      db.rawQuery("SELECT coalesce(max(id),0) FROM office_review_history",null).use { c -> c.moveToFirst(); check(c.getLong(0)==rec.getLong("review_history_max")) { "Later review changes exist" } }
+                                      check(reviewSnapshot(db,id).toString()==rec.getJSONObject("after").toString()) { "Retained location changed" }
+                                      val oldId=removed.getLong("id")
+                                      db.rawQuery("SELECT 1 FROM locations WHERE id=? OR lookup_key=?",arrayOf(oldId.toString(),removed.getString("lookup_key"))).use { c -> check(!c.moveToFirst()) { "Removed location ID or address is occupied" } }
+                                      db.execSQL("DELETE FROM aliases WHERE location_id=?",arrayOf(id))
+                                      val values=android.content.ContentValues()
+                                      for(k in removed.keys()) if(k!="aliases") {
+                                          val v=removed.get(k)
+                                          when(v) {
+                                              org.json.JSONObject.NULL -> values.putNull(k)
+                                              is Int -> values.put(k,v)
+                                              is Long -> values.put(k,v)
+                                              is Double -> values.put(k,v)
+                                              else -> values.put(k,v.toString())
+                                          }
+                                      }
+                                      db.insertOrThrow("locations",null,values)
+                                      for(i in 0 until before.length()) {
+                                          val item=before.getJSONObject(i); val aliases=item.getJSONArray("aliases")
+                                          for(j in 0 until aliases.length()) db.execSQL("INSERT INTO aliases(alias,location_id) VALUES(?,?)",arrayOf(aliases.getString(j),item.getLong("id")))
+                                      }
+                                      db.execSQL("INSERT INTO office_location_history(record) VALUES(?)",arrayOf(org.json.JSONObject().put("mode","undo merge").put("target",id).put("restored",oldId).put("undo_history_id",entry.first).put("timestamp_ms",System.currentTimeMillis()).toString()))
+                                      db.rawQuery("PRAGMA foreign_key_check",null).use { check(!it.moveToFirst()) }
+                                      db.setTransactionSuccessful()
+                                  } finally { db.endTransaction() }
+                              }
+                              reviewRestore(); reviewMap(row,reviewSaved[row],false)
+                          } catch(e:Exception) { reviewError(e); reviewLocationDetails(row,pt) }
+                      }.show()
+                  } catch(e:Exception) { reviewError(e); reviewLocationDetails(row,pt) }
+              }
+              private var reviewMergePair:Pair<org.json.JSONObject,org.json.JSONObject>?=null
+              private fun reviewMergePreview(row:org.json.JSONObject,target:org.json.JSONObject,other:org.json.JSONObject) {
+                  reviewMergePair=Pair(target,other)
+                  reviewMap(row,reviewSaved[row],true)
               }
               private fun reviewManageConfirm(row:org.json.JSONObject,target:org.json.JSONObject,other:org.json.JSONObject?,mode:String) {
                   val id=target.getLong("location_id")
@@ -2270,7 +2344,7 @@ jobs:
                       "relocate" -> "Move all aliases to "+other!!.getDouble("lat")+", "+other.getDouble("lon")+" ("+reviewMeters(target,other)+" m)."
                       else -> "Add "+row.getString("address")+" as an alias without changing coordinates."
                   }
-                  android.app.AlertDialog.Builder(this).setTitle("Confirm "+mode).setMessage(message).setNegativeButton("Cancel") { _,_ -> reviewManage(row) }.setPositiveButton("Confirm") { _,_ ->
+                  android.app.AlertDialog.Builder(this).setTitle("Confirm "+mode).setMessage(message).setNegativeButton("Cancel") { _,_ -> reviewMap(row,reviewSaved[row],true) }.setPositiveButton("Confirm") { _,_ ->
                       try {
                           reviewDb().use { db ->
                               db.setForeignKeyConstraintsEnabled(true)
@@ -2280,13 +2354,7 @@ jobs:
                                   val affected=mutableSetOf(id)
                                   if(mode=="merge") affected.add(other!!.getLong("location_id"))
                                   val snapshot=org.json.JSONArray()
-                                  for(a in affected) {
-                                      val obj=org.json.JSONObject()
-                                      db.rawQuery("SELECT * FROM locations WHERE id=?",arrayOf(a.toString())).use { c -> check(c.moveToFirst()); for(k in 0 until c.columnCount) obj.put(c.getColumnName(k),c.getString(k)) }
-                                      val aliases=org.json.JSONArray()
-                                      db.rawQuery("SELECT alias FROM aliases WHERE location_id=?",arrayOf(a.toString())).use { c -> while(c.moveToNext()) aliases.put(c.getString(0)) }
-                                      obj.put("aliases",aliases); snapshot.put(obj)
-                                  }
+                                  for(a in affected) snapshot.put(reviewSnapshot(db,a))
                                   if(mode=="merge" || mode=="delete") {
                                       val remove=if(mode=="merge") other!!.getLong("location_id") else id
                                       // Do not discard dependent delivery or verification records.
@@ -2295,7 +2363,7 @@ jobs:
                                       }
                                       if(mode=="merge") {
                                           db.execSQL("INSERT OR IGNORE INTO aliases(alias,location_id) SELECT address,? FROM locations WHERE id=?",arrayOf(id,remove))
-                                          db.execSQL("INSERT OR IGNORE INTO aliases(alias,location_id) SELECT alias,? FROM aliases WHERE location_id=?",arrayOf(id,remove))
+                                          db.execSQL("UPDATE OR ABORT aliases SET location_id=? WHERE location_id=? AND alias NOT IN (SELECT alias FROM aliases WHERE location_id=?)",arrayOf(id,remove,id))
                                       }
                                       db.execSQL("DELETE FROM aliases WHERE location_id=?",arrayOf(remove))
                                       db.execSQL("DELETE FROM locations WHERE id=?",arrayOf(remove))
@@ -2309,7 +2377,12 @@ jobs:
                                   val invalid=mutableListOf<Pair<String,String>>()
                                   db.rawQuery("SELECT dataset,row_key,record FROM office_review_history",null).use { c -> while(c.moveToNext()) { val rec=org.json.JSONObject(c.getString(2)); if(rec.optLong("location_id",-1) in affected) invalid.add(Pair(c.getString(0),c.getString(1))) } }
                                   for(k in invalid) db.execSQL("DELETE FROM office_review_progress WHERE dataset=? AND row_key=?",arrayOf(k.first,k.second))
-                                  db.execSQL("INSERT INTO office_location_history(record) VALUES(?)",arrayOf(org.json.JSONObject().put("mode",mode).put("timestamp_ms",System.currentTimeMillis()).put("before",snapshot).put("target",id).put("other",other).put("address",row.getString("address")).toString()))
+                                  val event=org.json.JSONObject().put("mode",mode).put("timestamp_ms",System.currentTimeMillis()).put("before",snapshot).put("target",id).put("other",other).put("address",row.getString("address"))
+                                  if(mode=="merge") {
+                                      event.put("snapshot_version",2).put("after",reviewSnapshot(db,id))
+                                      db.rawQuery("SELECT coalesce(max(id),0) FROM office_review_history",null).use { c -> c.moveToFirst(); event.put("review_history_max",c.getLong(0)) }
+                                  }
+                                  db.execSQL("INSERT INTO office_location_history(record) VALUES(?)",arrayOf(event.toString()))
                                   db.rawQuery("PRAGMA foreign_key_check",null).use { check(!it.moveToFirst()) }
                                   db.setTransactionSuccessful()
                               } finally { db.endTransaction() }
@@ -2440,7 +2513,13 @@ jobs:
               }
               private fun reviewDbExport(result:Int,data:Intent?) {
                   if(result!=android.app.Activity.RESULT_OK) return
-                  try { val uri=data?.data ?: return; reviewDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(FULL)",null).use { check(it.moveToFirst() && it.getInt(0)==0) { "Database checkpoint busy; retry export" } } }; contentResolver.openOutputStream(uri,"wt")!!.use { out -> reviewDbFile().inputStream().use { it.copyTo(out) } }; Toast.makeText(this,"Database exported: "+reviewDbFile().length()+" bytes — "+java.util.Date(),Toast.LENGTH_LONG).show() } catch(e:Exception) { reviewError(e) }
+                  try { val uri=data?.data ?: return; reviewDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(FULL)",null).use { check(it.moveToFirst() && it.getInt(0)==0) { "Database checkpoint busy; retry export" } } }; contentResolver.openOutputStream(uri,"wt")!!.use { out -> reviewDbFile().inputStream().use { it.copyTo(out) } }; val summary=reviewDb().use { db ->
+                          db.rawQuery("PRAGMA integrity_check",null).use { c -> check(c.moveToFirst() && c.getString(0)=="ok") }
+                          db.rawQuery("PRAGMA foreign_key_check",null).use { c -> check(!c.moveToFirst()) }
+                          listOf("locations","aliases","massgis","office_review_progress","office_review_history","office_location_history").joinToString("\n") { table ->
+                              db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use { c -> c.moveToFirst(); if(c.getInt(0)==0) "$table: 0" else db.rawQuery("SELECT count(*) FROM "+table,null).use { n -> n.moveToFirst(); "$table: "+n.getLong(0) } }
+                          }
+                      }; android.app.AlertDialog.Builder(this).setTitle("Database exported").setMessage(java.util.Date().toString()+"\n"+reviewDbFile().length()+" bytes\nSource integrity and foreign keys: PASS\n"+summary).setPositiveButton("OK",null).show() } catch(e:Exception) { reviewError(e) }
               }
               private val reviewSaved=java.util.IdentityHashMap<org.json.JSONObject,org.json.JSONObject>()
               private var reviewOptions=false
@@ -2515,6 +2594,7 @@ jobs:
                       val pts = row.getJSONArray("points")
                       val visible=reviewLivePoints(row).filter { it.getString("color") !in reviewHidden }.toMutableList()
                       if(custom!=null) visible.add(custom)
+                      reviewMergePair?.let { pair -> visible.clear(); visible.add(org.json.JSONObject(pair.first.toString()).put("color","#26965c").put("marker_number",1)); visible.add(org.json.JSONObject(pair.second.toString()).put("color","#c92b52").put("marker_number",2)) }
                       val groups=mutableListOf<MutableList<org.json.JSONObject>>()
                       for(pt in visible) {
                           val group=if(reviewStack && !pt.has("location_id") && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
@@ -2623,7 +2703,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.17"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.18"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1570) { reviewDbLoaded('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1571) { reviewDbExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2700,6 +2780,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.17-review-v0.5.17-office
+          name: osmand-location-manager-build-15.6.18-review-v0.5.18-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
