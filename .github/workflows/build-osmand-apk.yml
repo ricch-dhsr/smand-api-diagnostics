@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.15 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.15 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.16 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.16 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -2112,12 +2112,12 @@ jobs:
                       }
                   }
                   // Imported known-good evidence is historical; live records replace it on the map.
-                  return pts.filterNot { it.optString("label").startsWith("Known good",true) }+found.values
+                  return pts.filterNot { it.optString("label").startsWith("Known good",true) }.distinctBy { Triple(reviewShort(it),it.getDouble("lat"),it.getDouble("lon")) }+found.values.sortedBy { it.getLong("location_id") }.mapIndexed { i,p -> p.put("marker_number",i+1) }
               }
               private fun reviewShort(pt:org.json.JSONObject):String {
                   val label=pt.optString("label")
                   return when {
-                      pt.has("location_id") -> "KG #"+pt.getLong("location_id")
+                      pt.has("location_id") -> "KG "+pt.optInt("marker_number")
                       label.startsWith("Google",true) -> "Google"
                       label.startsWith("MassGIS",true) -> "MassGIS"
                       label.startsWith("OsmAnd",true) -> "OsmAnd"
@@ -2126,7 +2126,10 @@ jobs:
                   }
               }
               private fun reviewDiagnostics(row:org.json.JSONObject):CharSequence {
-                  val pts=reviewLivePoints(row).toMutableList()
+                  val live=reviewLivePoints(row)
+                  val matching=mutableSetOf<Long>()
+                  if(reviewDbFile().exists()) reviewDb().use { db -> val address=row.getString("address"); val key=reviewNorm(address); db.rawQuery("SELECT id FROM locations WHERE lookup_key=? OR address=? UNION SELECT location_id FROM aliases WHERE alias=? OR alias=?",arrayOf(key,address,address,key)).use { c -> while(c.moveToNext()) matching.add(c.getLong(0)) } }
+                  val pts=live.filter { !it.has("location_id") || it.getLong("location_id") in matching }.toMutableList()
                   if(reviewActive===row) reviewCustom?.let { selected ->
                       if(pts.none { reviewMeters(it,selected)<0.01f && (it.optString("label")==selected.optString("label") || (it.has("location_id") && it.optLong("location_id")==selected.optLong("id",-1))) }) pts.add(selected)
                   }
@@ -2156,9 +2159,12 @@ jobs:
                       val d=reviewMeters(a,b)
                       val provider=x in listOf("Google","MassGIS","OsmAnd") && y in listOf("Google","MassGIS","OsmAnd") && x!=y
                       val kg=(x.startsWith("KG") || x=="Known good") && y in listOf("Google","MassGIS","OsmAnd") || (y.startsWith("KG") || y=="Known good") && x in listOf("Google","MassGIS","OsmAnd")
+                      if(!provider && !kg) continue
                       val limit=if(provider) reviewDistance("provider_m",10f) else if(kg) reviewDistance("corroboration_m",30f) else null
                       line(x+" ↔ "+y+"   "+String.format(java.util.Locale.US,"%.2f",d)+(if(limit!=null) " / "+limit+"  "+if(d<=limit) "PASS" else "FAIL" else ""),if(limit==null) gray else if(d<=limit) green else red)
                   }
+                  line("\nNEARBY KNOWN-GOOD LOCATIONS")
+                  for(pt in live.filter { it.has("location_id") }) line(reviewShort(pt)+" — "+pt.getString("label"),0xff8844bb.toInt())
                   line("\nPROVIDER / LOCATION DETAILS")
                   for(pt in pts) line(reviewShort(pt)+": "+pt.optString("label"),try { android.graphics.Color.parseColor(pt.getString("color")) } catch(e:Exception) { gray })
                   return out
@@ -2174,20 +2180,80 @@ jobs:
                   }
                   Toast.makeText(this,"All addresses verified",Toast.LENGTH_LONG).show()
               }
+              private fun reviewLocationDetails(row:org.json.JSONObject,pt:org.json.JSONObject) {
+                  try {
+                      val id=pt.getLong("location_id")
+                      val aliases=mutableListOf<String>()
+                      val details=StringBuilder()
+                      reviewDb().use { db ->
+                          db.rawQuery("SELECT address,lat,lon,verified_by,verified_date FROM locations WHERE id=?",arrayOf(id.toString())).use { c ->
+                              check(c.moveToFirst())
+                              details.append(c.getString(0)).append("\nID #").append(id).append("\n").append(c.getDouble(1)).append(", ").append(c.getDouble(2)).append("\n").append(c.getString(3)).append(" / ").append(c.getString(4))
+                          }
+                          db.rawQuery("SELECT alias FROM aliases WHERE location_id=? ORDER BY alias",arrayOf(id.toString())).use { c -> while(c.moveToNext()) aliases.add(c.getString(0)) }
+                      }
+                      android.app.AlertDialog.Builder(this).setTitle("Location details").setMessage(details.toString()+"\n\nAliases ("+aliases.size+"):\n"+aliases.joinToString("\n")).setPositiveButton("Manage aliases") { _,_ -> reviewAliasMenu(row,pt,aliases) }.setNeutralButton("History") { _,_ -> reviewLocationHistory(row,pt) }.setNegativeButton("Back") { _,_ -> reviewManage(row) }.show()
+                  } catch(e:Exception) { reviewError(e) }
+              }
+              private fun reviewLocationHistory(row:org.json.JSONObject,pt:org.json.JSONObject) {
+                  val id=pt.getLong("location_id")
+                  val lines=mutableListOf<String>()
+                  try {
+                      reviewDb().use { db ->
+                          db.rawQuery("SELECT record FROM office_review_history ORDER BY id DESC",null).use { c -> while(c.moveToNext()) { val r=org.json.JSONObject(c.getString(0)); if(r.optLong("location_id",-1)==id) lines.add(r.optString("address")+"\n"+r.optJSONObject("previous")+"\nSelected: "+r.optJSONObject("selected")) } }
+                          db.rawQuery("SELECT name FROM sqlite_master WHERE name='office_location_history'",null).use { c -> if(c.moveToFirst()) db.rawQuery("SELECT record FROM office_location_history ORDER BY id DESC",null).use { h -> while(h.moveToNext()) { val r=org.json.JSONObject(h.getString(0)); if(r.optLong("target",-1)==id) lines.add(r.toString(2)) } } }
+                      }
+                      android.app.AlertDialog.Builder(this).setTitle("Location history").setMessage(if(lines.isEmpty()) "No experimental history" else lines.joinToString("\n\n")).setPositiveButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
+                  } catch(e:Exception) { reviewError(e) }
+              }
+              private fun reviewAliasMenu(row:org.json.JSONObject,pt:org.json.JSONObject,aliases:List<String>) {
+                  android.app.AlertDialog.Builder(this).setTitle("Manage aliases").setItems((listOf("Add alias")+aliases).toTypedArray()) { _,i ->
+                      if(i==0) reviewAliasEdit(row,pt,null,false)
+                      else android.app.AlertDialog.Builder(this).setTitle(aliases[i-1]).setItems(arrayOf("Edit alias","Remove alias")) { _,a -> reviewAliasEdit(row,pt,aliases[i-1],a==1) }.setNegativeButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
+                  }.setNegativeButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
+              }
+              private fun reviewAliasEdit(row:org.json.JSONObject,pt:org.json.JSONObject,old:String?,remove:Boolean) {
+                  val field=android.widget.EditText(this).apply { setText(old ?: "") }
+                  val builder=android.app.AlertDialog.Builder(this).setTitle(if(remove) "Remove alias?" else "Save alias?")
+                  if(remove) builder.setMessage(old+"\nCoordinates will not change.") else builder.setView(field)
+                  builder.setNegativeButton("Cancel") { _,_ -> reviewLocationDetails(row,pt) }.setPositiveButton("Confirm") { _,_ ->
+                      try {
+                          val id=pt.getLong("location_id"); val value=field.text.toString().trim()
+                          reviewDb().use { db ->
+                              db.setForeignKeyConstraintsEnabled(true); db.beginTransaction()
+                              try {
+                                  if(!remove) {
+                                      require(value.isNotBlank())
+                                      val key=reviewNorm(value)
+                                      db.rawQuery("SELECT id,address FROM locations UNION ALL SELECT location_id,alias FROM aliases",null).use { c -> while(c.moveToNext()) check(c.getLong(0)==id || reviewNorm(c.getString(1))!=key) { "Alias belongs to another location" } }
+                                      db.execSQL("INSERT OR IGNORE INTO aliases(alias,location_id) VALUES(?,?)",arrayOf(value,id))
+                                  }
+                                  if(old!=null && (remove || old!=value)) db.execSQL("DELETE FROM aliases WHERE alias=? AND location_id=?",arrayOf(old,id))
+                                  db.execSQL("CREATE TABLE IF NOT EXISTS office_location_history(id INTEGER PRIMARY KEY,record TEXT NOT NULL)")
+                                  db.execSQL("INSERT INTO office_location_history(record) VALUES(?)",arrayOf(org.json.JSONObject().put("target",id).put("mode",if(remove) "remove alias" else "save alias").put("old",old).put("new",if(remove) null else value).put("timestamp_ms",System.currentTimeMillis()).toString()))
+                                  db.setTransactionSuccessful()
+                              } finally { db.endTransaction() }
+                          }
+                          reviewLocationDetails(row,pt)
+                      } catch(e:Exception) { reviewError(e); reviewLocationDetails(row,pt) }
+                  }.show()
+              }
               private fun reviewManage(row:org.json.JSONObject) {
                   val points=reviewLivePoints(row).filter { it.has("location_id") }
                   if(points.isEmpty()) { Toast.makeText(this,"No nearby known-good locations",Toast.LENGTH_LONG).show(); return }
-                  android.app.AlertDialog.Builder(this).setTitle("Manage known-good locations").setItems(points.map { it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,i ->
+                  android.app.AlertDialog.Builder(this).setTitle("Manage known-good locations").setItems(points.map { reviewShort(it)+" — "+it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,i ->
                       val pt=points[i]
-                      android.app.AlertDialog.Builder(this).setTitle(pt.getString("label")).setItems(arrayOf("Merge another location into this one","Delete this location","Relocate to saved selection","Add current address as alias")) { _,action ->
+                      android.app.AlertDialog.Builder(this).setTitle(pt.getString("label")).setItems(arrayOf("Merge another location into this one","Delete this location","Relocate to saved selection","Add current address as alias","Location details / aliases","View on map")) { _,action ->
                           when(action) {
                               0 -> {
                                   val others=points.filter { it.getLong("location_id")!=pt.getLong("location_id") }
-                                  android.app.AlertDialog.Builder(this).setTitle("Choose duplicate to merge").setItems(others.map { it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,j -> reviewManageConfirm(row,pt,others[j],"merge") }.show()
+                                  android.app.AlertDialog.Builder(this).setTitle("Choose duplicate to merge").setItems(others.map { reviewShort(it)+" — "+it.getString("label")+" (#"+it.getLong("location_id")+")" }.toTypedArray()) { _,j -> reviewManageConfirm(row,pt,others[j],"merge") }.show()
                               }
                               1 -> reviewManageConfirm(row,pt,null,"delete")
                               2 -> { val selected=reviewSaved[row]; if(selected==null) Toast.makeText(this,"Save a selected location first",Toast.LENGTH_LONG).show() else reviewManageConfirm(row,pt,selected,"relocate") }
                               3 -> reviewManageConfirm(row,pt,null,"alias")
+                              4 -> reviewLocationDetails(row,pt)
+                              5 -> { reviewMap(row,reviewSaved[row],false); mAidlHelper?.setMapLocation(pt.getDouble("lat"),pt.getDouble("lon"),19,0f,true) }
                           }
                       }.setNegativeButton("Back") { _,_ -> reviewManage(row) }.show()
                   }.setNegativeButton("Return to map") { _,_ -> reviewMap(row,reviewSaved[row],false) }.show()
@@ -2346,7 +2412,7 @@ jobs:
                   val panel=android.widget.LinearLayout(this).apply { orientation=1; setPadding(20,12,20,12) }
                   val keys=listOf("provider_m","corroboration_m","nearby_m","stack_m")
                   val defaults=listOf(10f,30f,30f,5f)
-                  val labels=listOf("Provider separation (automatic acceptance)","Known-good corroboration (automatic acceptance)","Nearby radius (future markers)","Marker stacking distance")
+                  val labels=listOf("Provider separation (automatic acceptance)","Known-good corroboration (automatic acceptance)","Nearby known-good marker search radius","Marker stacking distance")
                   val autoKg=android.widget.CheckBox(this).apply { text="Automatically accept known-good addresses"; isChecked=reviewPrefs().getBoolean("auto_kg",false); panel.addView(this) }
                   val fields=keys.mapIndexed { i,k ->
                       panel.addView(android.widget.TextView(this).apply { text=labels[i]+" (m)" })
@@ -2370,7 +2436,7 @@ jobs:
               }
               private fun reviewDbExport(result:Int,data:Intent?) {
                   if(result!=android.app.Activity.RESULT_OK) return
-                  try { val uri=data?.data ?: return; reviewDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(FULL)",null).use { it.moveToFirst() } }; contentResolver.openOutputStream(uri)!!.use { out -> reviewDbFile().inputStream().use { it.copyTo(out) } } } catch(e:Exception) { reviewError(e) }
+                  try { val uri=data?.data ?: return; reviewDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(FULL)",null).use { check(it.moveToFirst() && it.getInt(0)==0) { "Database checkpoint busy; retry export" } } }; contentResolver.openOutputStream(uri,"wt")!!.use { out -> reviewDbFile().inputStream().use { it.copyTo(out) } }; Toast.makeText(this,"Database exported: "+reviewDbFile().length()+" bytes — "+java.util.Date(),Toast.LENGTH_LONG).show() } catch(e:Exception) { reviewError(e) }
               }
               private val reviewSaved=java.util.IdentityHashMap<org.json.JSONObject,org.json.JSONObject>()
               private var reviewOptions=false
@@ -2447,10 +2513,10 @@ jobs:
                       if(custom!=null) visible.add(custom)
                       val groups=mutableListOf<MutableList<org.json.JSONObject>>()
                       for(pt in visible) {
-                          val group=if(reviewStack && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
+                          val group=if(reviewStack && !pt.has("location_id") && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
                               val d=FloatArray(1)
                               android.location.Location.distanceBetween(pt.getDouble("lat"),pt.getDouble("lon"),other.getDouble("lat"),other.getDouble("lon"),d)
-                              d[0]<=reviewDistance("stack_m",5f) && other.getString("color")!="#df4040"
+                              d[0]<=reviewDistance("stack_m",5f) && !other.has("location_id") && other.getString("color")!="#df4040"
                           } } else null
                           if(group==null) groups.add(mutableListOf(pt)) else group.add(pt)
                       }
@@ -2474,13 +2540,16 @@ jobs:
                           paint.style=android.graphics.Paint.Style.STROKE; paint.strokeWidth=3f
                           canvas.drawCircle(40f,40f,36f,paint)
                           paint.style=android.graphics.Paint.Style.FILL
-                          if(group.size>1) {
+                          if(pt.has("marker_number")) {
+                              paint.color=android.graphics.Color.WHITE; paint.textSize=32f; paint.textAlign=android.graphics.Paint.Align.CENTER
+                              canvas.drawText(pt.getInt("marker_number").toString(),40f,51f,paint)
+                          } else if(group.size>1) {
                               canvas.drawCircle(40f,40f,17f,paint)
                               paint.color=android.graphics.Color.BLACK; paint.textSize=24f; paint.textAlign=android.graphics.Paint.Align.CENTER
                               canvas.drawText(group.size.toString(),40f,48f,paint)
                           }
                           val dir=java.io.File(filesDir,"route_icons").apply { mkdirs() }
-                          val file=java.io.File(dir,"review_"+group.joinToString("_") { it.getString("color").replace("#","") }+".png")
+                          val file=java.io.File(dir,"review_"+group.joinToString("_") { it.getString("color").replace("#","")+"_"+it.optInt("marker_number",0) }+".png")
                           file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
                           bitmap.recycle()
                           val uri=androidx.core.content.FileProvider.getUriForFile(this,"net.osmand.osmandapidemo.fileprovider",file)
@@ -2493,6 +2562,7 @@ jobs:
                               mapOf(AMapPoint.POINT_IMAGE_URI_PARAM to uri.toString())))
                       }
                       aidl.refreshMap()
+                      returnToOsmandMap()
                       if(recenter) {
                           val fit=if(visible.isEmpty()) listOf(pts.getJSONObject(0)) else visible
                           val minLat=fit.minOf { it.getDouble("lat") }; val maxLat=fit.maxOf { it.getDouble("lat") }
@@ -2550,7 +2620,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.15"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.16"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1570) { reviewDbLoaded('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1571) { reviewDbExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2627,6 +2697,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.15-review-v0.5.15-office
+          name: osmand-location-manager-build-15.6.16-review-v0.5.16-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
