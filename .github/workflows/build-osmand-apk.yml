@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.25 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.25 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.26 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.26 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -2260,8 +2260,43 @@ jobs:
               private fun reviewAliasMenu(row:org.json.JSONObject,pt:org.json.JSONObject,aliases:List<String>) {
                   android.app.AlertDialog.Builder(this).setTitle("Manage aliases").setItems((listOf("Add alias")+aliases).toTypedArray()) { _,i ->
                       if(i==0) reviewAliasEdit(row,pt,null,false,pt.getString("label").removePrefix("Known good "))
-                      else android.app.AlertDialog.Builder(this).setTitle(aliases[i-1]).setItems(arrayOf("Create new alias from this address","Edit existing alias","Remove alias")) { _,a -> if(a==0) reviewAliasEdit(row,pt,null,false,aliases[i-1]) else reviewAliasEdit(row,pt,aliases[i-1],a==2) }.setNegativeButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
+                      else android.app.AlertDialog.Builder(this).setTitle(aliases[i-1]).setItems(arrayOf("Set as primary address","Create new alias from this address","Edit existing alias","Remove alias")) { _,a -> when(a) { 0 -> reviewPromoteAlias(row,pt,aliases[i-1]); 1 -> reviewAliasEdit(row,pt,null,false,aliases[i-1]); 2 -> reviewAliasEdit(row,pt,aliases[i-1],false); 3 -> reviewAliasEdit(row,pt,aliases[i-1],true) } }.setNegativeButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
                   }.setNegativeButton("Back") { _,_ -> reviewLocationDetails(row,pt) }.show()
+              }
+              private fun reviewPromoteAlias(row:org.json.JSONObject,pt:org.json.JSONObject,value:String) {
+                  val id=pt.getLong("location_id")
+                  try {
+                      val before=reviewDb().use { db -> reviewSnapshot(db,id) }
+                      val old=before.getString("address")
+                      if(old==value) { reviewLocationDetails(row,pt); return }
+                      android.app.AlertDialog.Builder(this).setTitle("Set as primary address?").setMessage("Current: "+old+"\n\nNew: "+value+"\n\nBoth addresses remain aliases. Location ID, coordinates and verification will not change.").setNegativeButton("Cancel") { _,_ -> reviewLocationDetails(row,pt) }.setPositiveButton("Confirm") { _,_ ->
+                          try {
+                              reviewDb().use { db ->
+                                  db.setForeignKeyConstraintsEnabled(true)
+                                  db.beginTransaction()
+                                  try {
+                                      check(reviewSnapshot(db,id).toString()==before.toString()) { "Location changed; reopen details" }
+                                      db.rawQuery("SELECT 1 FROM aliases WHERE alias=? AND location_id=?",arrayOf(value,id.toString())).use { c -> check(c.moveToFirst()) { "Alias no longer belongs to this location" } }
+                                      val key=reviewNorm(value)
+                                      val oldKey=before.getString("lookup_key")
+                                      require(key.isNotBlank())
+                                      db.rawQuery("SELECT id,address FROM locations UNION ALL SELECT location_id,alias FROM aliases",null).use { c -> while(c.moveToNext()) check(c.getLong(0)==id || reviewNorm(c.getString(1))!=key) { "Address belongs to another location" } }
+                                      for(alias in listOf(old,value,oldKey).filter { it.isNotBlank() }.distinct()) {
+                                          db.rawQuery("SELECT location_id FROM aliases WHERE alias=? UNION SELECT id FROM locations WHERE address=? OR lookup_key=?",arrayOf(alias,alias,alias)).use { c -> while(c.moveToNext()) check(c.getLong(0)==id) { "Address or lookup key belongs to another location" } }
+                                          db.execSQL("INSERT OR IGNORE INTO aliases(alias,location_id) VALUES(?,?)",arrayOf(alias,id))
+                                      }
+                                      db.execSQL("UPDATE locations SET address=?,lookup_key=? WHERE id=?",arrayOf(value,key,id))
+                                      db.execSQL("CREATE TABLE IF NOT EXISTS office_location_history(id INTEGER PRIMARY KEY,record TEXT NOT NULL)")
+                                      db.execSQL("INSERT INTO office_location_history(record) VALUES(?)",arrayOf(org.json.JSONObject().put("target",id).put("mode","set primary address").put("old",old).put("new",value).put("timestamp_ms",System.currentTimeMillis()).toString()))
+                                      db.rawQuery("PRAGMA foreign_key_check",null).use { check(!it.moveToFirst()) { "Foreign key check failed" } }
+                                      db.setTransactionSuccessful()
+                                  } finally { db.endTransaction() }
+                              }
+                              val updated=org.json.JSONObject(pt.toString()).put("label","Known good "+value)
+                              reviewLocationDetails(row,updated)
+                          } catch(e:Exception) { reviewError(e); reviewLocationDetails(row,pt) }
+                      }.show()
+                  } catch(e:Exception) { reviewError(e); reviewLocationDetails(row,pt) }
               }
               private fun reviewAliasEdit(row:org.json.JSONObject,pt:org.json.JSONObject,old:String?,remove:Boolean,base:String?=null) {
                   val field=android.widget.EditText(this).apply { setText(base ?: old ?: ""); setSelection(text.length) }
@@ -2755,7 +2790,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.25"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.26"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1570) { reviewDbLoaded('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1571) { reviewDbExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2848,6 +2883,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.25-review-v0.5.25-office
+          name: osmand-location-manager-build-15.6.26-review-v0.5.26-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
