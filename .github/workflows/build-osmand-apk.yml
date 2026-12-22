@@ -1313,7 +1313,7 @@ jobs:
           '''
           p.write_text(s.replace(needle,method+needle))
           p=root/'MainActivity.kt'
-          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.22 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.22 Office Experimental')
+          s=p.read_text().replace('OsmAnd Location Manager 14.9','OsmAnd Location Manager 15.6.23 Office Experimental').replace('OsmAnd Location Manager — Build 14.9','OsmAnd Location Manager — Build 15.6.23 Office Experimental')
           needle='setContentView(panel)'
           assert s.count(needle)==1
           s=s.replace(needle,'''val searchButton = android.widget.Button(this)
@@ -2597,10 +2597,10 @@ jobs:
                       reviewMergePair?.let { pair -> visible.clear(); visible.add(org.json.JSONObject(pair.first.toString()).put("color","#26965c").put("marker_number",1)); visible.add(org.json.JSONObject(pair.second.toString()).put("color","#c92b52").put("marker_number",2)) }
                       val groups=mutableListOf<MutableList<org.json.JSONObject>>()
                       for(pt in visible) {
-                          val group=if(reviewStack && !pt.has("location_id") && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
+                          val group=if(reviewStack && reviewMergePair==null && pt.getString("color")!="#df4040") groups.firstOrNull { g -> g.all { other ->
                               val d=FloatArray(1)
                               android.location.Location.distanceBetween(pt.getDouble("lat"),pt.getDouble("lon"),other.getDouble("lat"),other.getDouble("lon"),d)
-                              d[0]<=reviewDistance("stack_m",5f) && !other.has("location_id") && other.getString("color")!="#df4040"
+                              d[0]<=reviewDistance("stack_m",5f) && pt.has("location_id")==other.has("location_id") && other.getString("color")!="#df4040"
                           } } else null
                           if(group==null) groups.add(mutableListOf(pt)) else group.add(pt)
                       }
@@ -2626,7 +2626,10 @@ jobs:
                           paint.style=android.graphics.Paint.Style.FILL
                           if(pt.has("marker_number")) {
                               paint.color=android.graphics.Color.WHITE; paint.textSize=32f; paint.textAlign=android.graphics.Paint.Align.CENTER
-                              canvas.drawText(pt.getInt("marker_number").toString(),40f,51f,paint)
+                              val numbers=group.joinToString("/") { it.getInt("marker_number").toString() }
+                              val measured=paint.measureText(numbers)
+                              if(measured>64f) paint.textSize=32f*64f/measured
+                              canvas.drawText(numbers,40f,40f-(paint.ascent()+paint.descent())/2f,paint)
                           } else if(group.size>1) {
                               canvas.drawCircle(40f,40f,17f,paint)
                               paint.color=android.graphics.Color.BLACK; paint.textSize=24f; paint.textAlign=android.graphics.Paint.Align.CENTER
@@ -2703,7 +2706,7 @@ jobs:
           '''+needle)
           needle='panel.addView(searchButton)'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.22"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
+          s=s.replace(needle,needle+'\n            panel.addView(android.widget.Button(this).apply { text = "Import visual review v0.5.23"; setOnClickListener { reviewPick() } })\n            panel.addView(android.widget.Button(this).apply { text = "Resume visual review"; setOnClickListener { reviewList() } })\n            panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Review settings"; setOnClickListener { reviewSettings() } })\n            panel.addView(android.widget.Button(this).apply { text = "Clear review markers"; setOnClickListener { mAidlHelper?.removeMapLayer(reviewLayer); mAidlHelper?.refreshMap() } })')
           import re
           pattern=r'(override\s+fun\s+onActivityResult\s*\(\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*Int\s*,\s*(\w+)\s*:\s*(?:android\.content\.)?Intent\??\s*\)\s*\{)'
           s,n=re.subn(pattern,lambda m:m.group(1)+'\n        if ('+m.group(2)+' == 1564) { reviewLoad('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1565) { reviewExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1570) { reviewDbLoaded('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1571) { reviewDbExport('+m.group(3)+', '+m.group(4)+'); return }\n        if ('+m.group(2)+' == 1568) { reviewPickerResult('+m.group(3)+', '+m.group(4)+'); return }\n',s)
@@ -2796,6 +2799,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.22-review-v0.5.22-office
+          name: osmand-location-manager-build-15.6.23-review-v0.5.23-office
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
