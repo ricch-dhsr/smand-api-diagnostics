@@ -41,6 +41,53 @@ change('for(name in listOf("google","massgis")) {\n            val candidates=ev
 # In prior pre4, evidence.actual is already embedded. Keep all original location-management functions untouched.
 assert s.count("15.6.27 Tasker Manual Review Experimental")==2
 s=s.replace("15.6.27 Tasker Manual Review Experimental","15.6.28 Tasker Known Good Review Experimental")
+# Production v15.6.29: camera after foreground (as in tested temporaryLocation),
+# bounded one-shot camera, and optional Street View permission preflight.
+change('productionHandler.postDelayed(productionTimeout,300000L)', 'productionHandler.postDelayed(productionTimeout,900000L)')
+change('val productionTimeout = Runnable { productionFinish("timeout", "Review expired") }','val productionTimeout = Runnable { productionFinish("timeout", "Review expired after 15 minutes") }')
+change('if(productionMode) {\n            if(productionFinished || row !== productionRow) return\n            reviewActive=row; reviewCustom=custom', 'var productionCamera: Triple<Double,Double,Int>? = null\n        if(productionMode) {\n            if(productionFinished || row !== productionRow) return\n            reviewActive=row; reviewCustom=custom')
+change('aidl.refreshMap()\n            returnToOsmandMap()\n            if(recenter)', 'aidl.refreshMap()\n            if(!productionMode || reviewOverlay==null) returnToOsmandMap()\n            if(recenter)')
+change('returnToOsmandMap()\n                aidl.setMapLocation(lat,lon,zoom,0f,true)', 'if(productionMode) productionCamera=Triple(lat,lon,zoom)\n                else { returnToOsmandMap(); aidl.setMapLocation(lat,lon,zoom,0f,true) }')
+change('if(productionMode) productionKnownSync()', '''if(productionMode) {
+                val camera=productionCamera
+                val overlay=reviewOverlay
+                if(camera!=null && overlay!=null) productionHandler.postDelayed({
+                    if(!productionFinished && !isFinishing && !isDestroyed &&
+                        reviewOverlay===overlay && reviewActive===row && pickerRow==null) {
+                        try {
+                            val centered=mAidlHelper?.setMapLocation(camera.first,camera.second,camera.third,0f,true)
+                            routeDiag("production review camera centered="+centered)
+                            mAidlHelper?.refreshMap()
+                            if(centered!=true) Toast.makeText(this,"Map center unavailable — use Fit markers",Toast.LENGTH_SHORT).show()
+                        } catch(e:Exception) { routeDiag("production review camera: "+e.message) }
+                    }
+                },1200L)
+                productionKnownSync()
+            }''')
+# Keep the explicit fit control visible without scrolling through the known-good/provider menu.
+change('control("View Ticket") { productionViewTicket(row,fromMap) }\n        val kg=', 'control("View Ticket") { productionViewTicket(row,fromMap) }\n        if(fromMap) control("Fit markers") { reviewMap(row,reviewCustom,true) }\n        val kg=')
+change('            control("Fit markers") { reviewMap(row,reviewCustom,true) }\n','')
+# This is a normal-app setup action, never a requirement to perform coordinate review.
+change('panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })', '''panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })
+            panel.addView(android.widget.Button(this).apply {
+                text = "Location View setup"
+                setOnClickListener {
+                    val enabled=LocationViewService.isReady()
+                    val dialog=android.app.AlertDialog.Builder(this@MainActivity).setTitle("Street View setup")
+                        .setMessage(if(enabled) "Location View Accessibility is connected." else "Enable Location View under Accessibility > Installed apps before starting a route. If Android blocks the switch, open this app's App info and allow restricted settings if offered. Ordinary map review does not require this.")
+                        .setNegativeButton("Close",null)
+                    if(!enabled) dialog.setPositiveButton("Accessibility settings") { _,_ -> startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    dialog.show()
+                }
+            })''')
+change('control("Details / Location View") { productionForeground(); productionDetails(row,fromMap) }','control(if(LocationViewService.isReady()) "Details / Location View" else "Details / Location View (Accessibility off)") { productionForeground(); productionDetails(row,fromMap) }')
+assert s.count("15.6.28 Tasker Known Good Review Experimental")==2
+s=s.replace("15.6.28 Tasker Known Good Review Experimental","15.6.29 Tasker Known Good Review Experimental")
+service=base/"LocationViewService.kt"
+sv=service.read_text()
+anchor="        fun open(activity: Activity, lat: Double, lon: Double) {"
+assert sv.count(anchor)==1
+service.write_text(sv.replace(anchor,"        fun isReady(): Boolean = instance != null\n"+anchor))
 p.write_text(s)
 shutil.copyfile(Path(__file__).with_name("KnownGoodReferenceSnapshot.java"),base/"KnownGoodReferenceSnapshot.java")
 helper=base/"OsmAndAidlHelper.java"
