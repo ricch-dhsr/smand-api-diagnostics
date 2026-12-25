@@ -2821,6 +2821,8 @@ jobs:
           PYCODE
       - name: Integrate office Tasker manual address review
         run: python3 integration/manual-review/apply.py
+      - name: Restore tested office known-good review controls
+        run: python3 integration/manual-review/known-good/apply.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -2830,6 +2832,12 @@ jobs:
         run: python3 integration/manual-review/test_ticket_resolver.py
       - name: Test Initial Save manual transaction
         run: python3 integration/manual-review/initial-save/test_manual_integration.py
+      - name: Test full known-good snapshot and stacking
+        run: python3 integration/manual-review/known-good/test_known_good_snapshot.py
+      - name: Test Tasker snapshot writer and manual transaction
+        run: |
+          python3 integration/manual-review/known-good/test_known_good_tasker.py
+          python3 integration/manual-review/initial-save/test_manual_integration.py integration/manual-review/initial-save/Initial_Save_Manual_Integration_v1.0-pre5.java.txt
       - name: Cache Gradle dependencies
         uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
@@ -2890,6 +2898,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.27-tasker-manual-review-experimental
+          name: osmand-location-manager-build-15.6.28-tasker-known-good-review-experimental
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error

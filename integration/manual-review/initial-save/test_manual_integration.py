@@ -3,8 +3,8 @@
 Not an Android/BeanShell emulator; separate SQLite tests check actual schema constraints.
 """
 from pathlib import Path
-import tempfile, subprocess, sqlite3, re
-source = Path(__file__).with_name("Initial_Save_Manual_Integration_v1.0-pre4.java.txt").read_text()
+import tempfile, subprocess, sqlite3, re, sys
+source = (Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name("Initial_Save_Manual_Integration_v1.0-pre4.java.txt")).read_text()
 norm = source[source.index("String apos("):source.index("void addKey(")]
 park = source[source.index("String cleanPark("):source.index("void addSet(")]
 methods = source[source.index("void requireFixture("):source.index("/* Marker labels")]
