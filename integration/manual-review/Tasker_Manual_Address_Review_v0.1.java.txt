@@ -1,0 +1,98 @@
+import android.content.Intent;
+import android.content.ClipData;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
+import org.json.JSONArray;
+
+/* Experimental, office only. Input: manual_review_json, manual_review_ticket_path. */
+/* Output is a correlated decision only; this action NEVER writes any database. */
+String manager = "net.osmand.osmandapidemo";
+String picker = "com.routeviewer.maplibre";
+String id = UUID.randomUUID().toString();
+String address = "";
+String status = "error";
+String reason = "";
+Uri ticket = null;
+boolean managerGrant = false;
+boolean pickerGrant = false;
+JSONObject output = new JSONObject();
+tasker.setVariable("manual_review_status", "pending");
+tasker.setVariable("manual_review_request_id", id);
+tasker.setVariable("manual_review_lat", "");
+tasker.setVariable("manual_review_lon", "");
+tasker.setVariable("manual_review_result", "");
+try {
+    String raw = tasker.getVariable("manual_review_json");
+    String path = tasker.getVariable("manual_review_ticket_path");
+    if (raw == null || raw.trim().length() == 0 || raw.equals("%" + "manual_review_json")) throw new Exception("Missing review JSON");
+    if (path == null || path.trim().length() == 0 || path.equals("%" + "manual_review_ticket_path")) throw new Exception("Missing original ticket path");
+    JSONObject row = new JSONObject(raw);
+    address = row.getString("address");
+    if (address.trim().length() == 0 || address.length() > 1000 || raw.length() > 180000) throw new Exception("Invalid review request");
+    JSONArray points = row.getJSONArray("points");
+    if (points.length() > 100) throw new Exception("Too many provider points");
+    File f = new File(path);
+    if (!f.isAbsolute() || !f.isFile() || !f.canRead()) throw new Exception("Original ticket missing or unreadable");
+    /* Use the confirmed Tasker FileProvider method. Never send a file:// URI. */
+    ticket = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", f);
+    context.grantUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    managerGrant = true;
+    try {
+        context.grantUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pickerGrant = true;
+    } catch (Exception ignored) { /* OsmAnd can still be used if picker isn't installed. */ }
+    Intent request = new Intent("net.osmand.osmandapidemo.MANUAL_ADDRESS_REVIEW");
+    request.setClassName(manager, "main.java.net.osmand.osmandapidemo.ProductionReviewActivity");
+    request.putExtra("request_id", id);
+    request.putExtra("review_json", row.toString());
+    request.setData(ticket);
+    request.setClipData(ClipData.newRawUri("Original ticket", ticket));
+    request.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    /* Do not add NEW_TASK: we need a result from this dedicated Activity. */
+    Intent answer = tasker.getWithActivityForResult(request).timeout(330L, TimeUnit.SECONDS).blockingGet();
+    if (answer == null) throw new Exception("No review result");
+    if (!id.equals(answer.getStringExtra("request_id"))) throw new Exception("Mismatched review request ID");
+    String returnedStatus = answer.getStringExtra("status");
+    if ("approved".equals(returnedStatus)) {
+        if (!address.equals(answer.getStringExtra("address"))) throw new Exception("Mismatched original ticket address");
+        double lat = answer.getDoubleExtra("lat", Double.NaN);
+        double lon = answer.getDoubleExtra("lon", Double.NaN);
+        if (Double.isNaN(lat) || Double.isInfinite(lat) || Double.isNaN(lon) || Double.isInfinite(lon) || lat < 41.0 || lat > 44.0 || lon < -74.0 || lon > -69.0) throw new Exception("Invalid approved coordinates");
+        String source = answer.getStringExtra("source_label");
+        if (source == null || source.trim().length() == 0) throw new Exception("Missing selected source");
+        output.put("lat", lat);
+        output.put("lon", lon);
+        output.put("source_label", source);
+        output.put("approval_mode", "manual");
+        status = "approved";
+    } else if ("cancelled".equals(returnedStatus) || "timeout".equals(returnedStatus) || "error".equals(returnedStatus)) {
+        status = returnedStatus;
+        reason = answer.getStringExtra("reason");
+    } else throw new Exception("Unknown review decision");
+} catch (Exception e) {
+    status = "error";
+    reason = e.getMessage() == null ? e.toString() : e.getMessage();
+} finally {
+    if (ticket != null) {
+        try { if (managerGrant) context.revokeUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+        try { if (pickerGrant) context.revokeUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+    }
+}
+if (!"approved".equals(status)) {
+    output.remove("lat"); output.remove("lon"); output.remove("source_label"); output.remove("approval_mode");
+} else {
+    tasker.setVariable("manual_review_lat", Double.toString(output.getDouble("lat")));
+    tasker.setVariable("manual_review_lon", Double.toString(output.getDouble("lon")));
+}
+output.put("request_id", id);
+output.put("address", address);
+output.put("status", status);
+output.put("reason", reason == null ? "" : reason);
+tasker.setVariable("manual_review_result", output.toString());
+/* Set approved last, only after the validated JSON and both coordinates exist. */
+tasker.setVariable("manual_review_status", status);
+return output.toString();

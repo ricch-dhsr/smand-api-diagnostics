@@ -2,11 +2,12 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058]
+    branches: [main, office-picker-v058, office-production-manual-review-v01]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
       - 'location-manager-icon.png'
+      - 'integration/manual-review/**'
 permissions:
   contents: read
 jobs:
@@ -2818,6 +2819,8 @@ jobs:
           m=m.replace('</application>','<service android:name="main.java.net.osmand.osmandapidemo.LocationViewService" android:label="Location View" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/location_view_accessibility"/></service>\n</application>')
           manifest.write_text(m)
           PYCODE
+      - name: Integrate office Tasker manual address review
+        run: python3 integration/manual-review/apply.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -2883,6 +2886,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.26-review-v0.5.26-office
+          name: osmand-location-manager-build-15.6.27-tasker-manual-review-experimental
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
