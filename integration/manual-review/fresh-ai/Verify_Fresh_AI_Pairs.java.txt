@@ -1,0 +1,30 @@
+/* Validate the real Gemini result and the exact image sequence before showing photo review. */
+import java.io.*;
+import org.json.*;
+import com.joaomgcd.taskerm.action.java.JavaCodeException;
+tasker.setVariable("ai_test_pair_ok","false");
+String result=tasker.getVariable("return");
+String paths=tasker.getVariable("ticket_files");
+String addresses=tasker.getVariable("ticket_addrs");
+String expected=tasker.getVariable("ai_expected_files");
+if(result==null||paths==null||addresses==null||expected==null||
+ !result.equals("```\n"+addresses+"\n```")||
+ !expected.equals(paths))throw new JavaCodeException("Gemini did not return a complete, ordered ticket/address pair — no test database writes");
+String[] files=paths.split("\\r?\\n",-1);
+String[] addrs=addresses.split("\\r?\\n",-1);
+if(files.length!=addrs.length||files.length<2||files.length>100)throw new JavaCodeException("Fresh AI ticket and address counts differ");
+String folderPath=tasker.getVariable("ai_test_folder");
+File folder=new File(folderPath).getCanonicalFile();
+JSONArray raw=new JSONArray();
+for(int i=0;i<files.length;i++){
+ File f=new File(files[i]);
+ if(!f.isAbsolute()||!f.isFile()||!f.canRead()||!folder.equals(f.getCanonicalFile().getParentFile())||!f.getCanonicalPath().equals(files[i]))throw new JavaCodeException("Original ticket is missing or mismatched at index "+(i+1));
+ raw.put(addrs[i]);
+}
+/* Tasker array variables are the same interface used in the proven photo review. */
+tasker.setVariable("ai_ocr_raw_json",raw.toString());
+tasker.setVariable("ticket_files",files);
+tasker.setVariable("ticket_addrs",addrs);
+tasker.setVariable("lines_down","12");
+tasker.setVariable("ai_test_pair_ok","true");
+return "Fresh AI result: "+files.length+" matched tickets. Review every photo.";

@@ -2838,6 +2838,10 @@ jobs:
         run: |
           python3 integration/manual-review/known-good/test_known_good_tasker.py
           python3 integration/manual-review/initial-save/test_manual_integration.py integration/manual-review/initial-save/Initial_Save_Manual_Integration_v1.0-pre5.java.txt
+      - name: Test fresh Gemini OCR handoff and guarded transaction
+        run: |
+          python3 integration/manual-review/fresh-ai/test_fresh_ai_pairing.py
+          python3 integration/manual-review/initial-save/test_manual_integration.py integration/manual-review/fresh-ai/Initial_Save_AI_Integration_v1.0-pre6.java.txt
       - name: Cache Gradle dependencies
         uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK

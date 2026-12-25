@@ -1,0 +1,206 @@
+/* Gemini production-compatible OCR for Tasker Java Code (BeanShell)
+ * Input: par1 = image folder; globals Gemini_API_Key, Gemini_Model
+ * Output: Java Code Return Variable = return
+ * Success: ``` newline-delimited addresses ``` (matches OpenAI workflow)
+ * Failure: error: ... (never return a success-looking address list)
+ * Log: dedicated AI integration test log
+ */
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import org.json.*;
+import android.graphics.*;
+import android.util.Base64;
+
+String folder = tasker.getVariable("par1");
+String key = tasker.getVariable("Gemini_API_Key");
+String model = tasker.getVariable("Gemini_Model");
+if (model == null || model.startsWith("%") || model.trim().length()==0)
+    return "error: Set Tasker global Gemini_Model.";
+model = model.trim();
+if (!model.matches("[A-Za-z0-9._-]+"))
+    return "error: Invalid model name in Gemini_Model: " + model;
+if (folder == null || folder.startsWith("%") || folder.trim().length()==0)
+    return "error: Set Tasker parameter 1 (par1) to the image folder.";
+if (key == null || key.startsWith("%") || key.trim().length()==0)
+    return "error: Set global Gemini_API_Key first.";
+File dir = new File(folder);
+File[] all = dir.listFiles();
+if (all == null) return "error: Folder unavailable: " + folder;
+List images = new ArrayList();
+for (int i=0;i<all.length;i++) {
+    String n=all[i].getName().toLowerCase();
+    if (all[i].isFile() && (n.endsWith(".jpg") || n.endsWith(".jpeg"))) images.add(all[i]);
+}
+Collections.sort(images, new Comparator() {
+    public int compare(Object x,Object y) {
+        return ((File)x).getName().compareToIgnoreCase(((File)y).getName());
+    }
+});
+int imageCount = images.size();
+if (imageCount == 0) return "error: No JPG/JPEG images found in " + folder;
+
+// Identical OCR prompt to the successful Gemini test version.
+String prompt =
+"You will analyze each picture and extract the FULL postal mailing address of the customer on the oil delivery ticket.\n"+
+"Each returned line MUST be a complete US mailable address in this exact format:\n"+
+"Street Number Street Name, City, ST ZIP\n"+
+"(ZIP may include ZIP+4).\n\n"+
+"Return the results as a NEW LINE delimited list of addresses.\n"+
+"The number of returned lines MUST equal the number of images provided.\n"+
+"Do NOT omit any image.\nDo NOT merge results.\nDo NOT deduplicate.\n"+
+"If two images contain the same address, return it twice.\n"+
+"The list must start and end with ```.\n\n"+
+"NON-ADDRESS TEXT REMOVAL (MANDATORY):\n"+
+"Remove any extra descriptive text that is not part of the actual street address.\n"+
+"Keep only: street number + street name (and any true unit designator), then City, ST ZIP.\n"+
+"Do NOT include directions or notes such as \"garage\", \"rear\", \"call\", \"leave\", \"next to\", etc.\n\n"+
+"COMPLETENESS RULE (MANDATORY):\n"+
+"- You MUST return exactly one line per image.\n- Never skip an image.\n"+
+"- If an image is not an oil delivery ticket, return a blank line for that image.\n"+
+"- If part of the address is unclear, still return the most accurate readable version WITHOUT guessing digits.\n"+
+"- The number of output lines MUST exactly equal the number of images provided.\n\n"+
+"IMPORTANT STREET NUMBER RULE:\n"+
+"Many tickets contain a vertical \"SOLD TO\" label printed as stacked letters (S O L D T O) next to the address block.\n"+
+"This vertical label is NOT part of the address and can visually interfere with the street number.\n"+
+"Street numbers must be read ONLY from the horizontal address line (the line containing the street name).\n"+
+"Do NOT use any digits or strokes from nearby vertical labels.\n\n"+
+"REPEATED DIGIT SAFETY RULE (IMPORTANT):\n"+
+"Street numbers that contain identical repeated digits (for example 66, 666, 999, 1111, etc.) are vulnerable to visual duplication caused by:\n"+
+"- nearby vertical labels (e.g., \"SOLD TO\")\n- form borders or table lines\n- motion blur or print smear\n\n"+
+"When reading a street number composed of identical digits, you MUST default to the shortest clearly readable sequence and MUST NOT add extra repeated digits unless you are completely certain they are printed.\n\n"+
+"FINAL SELF-CHECK BEFORE RESPONDING:\n"+
+"- Count the number of images provided.\n- Count the number of lines you are returning.\n"+
+"- These numbers MUST match exactly.\n- If they do not match, correct your output before returning it.";
+
+long testStart=System.currentTimeMillis();
+long uploadFinished=0L;
+long responseStarted=0L;
+long testFinished=0L;
+int httpStatus=-1;
+String resultStatus="UNKNOWN";
+String usageText="unavailable";
+String loggedAddresses="No addresses returned.";
+String logPath="/storage/emulated/0/Oil address/Address_Redesign/Gemini_AI_Integration_Test.log";
+HttpURLConnection conn=null;
+try {
+    URL url=new URL("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent");
+    conn=(HttpURLConnection)url.openConnection();
+    conn.setRequestMethod("POST");
+    conn.setRequestProperty("x-goog-api-key",key);
+    conn.setRequestProperty("Content-Type","application/json");
+    conn.setConnectTimeout(30000);
+    conn.setReadTimeout(180000);
+    conn.setDoOutput(true);
+    conn.setChunkedStreamingMode(0);
+    OutputStream out=conn.getOutputStream();
+    out.write(("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":"+JSONObject.quote(prompt)+"}").getBytes("UTF-8"));
+    for(int i=0;i<imageCount;i++){
+        File f=(File)images.get(i);
+        BitmapFactory.Options opt=new BitmapFactory.Options();
+        opt.inJustDecodeBounds=true;
+        BitmapFactory.decodeFile(f.getAbsolutePath(),opt);
+        int sample=1;
+        int halfH=opt.outHeight/2,halfW=opt.outWidth/2;
+        while(halfH/sample>=2048 && halfW/sample>=2048) sample*=2;
+        opt.inJustDecodeBounds=false; opt.inSampleSize=sample;
+        Bitmap bm=BitmapFactory.decodeFile(f.getAbsolutePath(),opt);
+        if(bm==null) throw new Exception("Cannot decode image "+(i+1)+": "+f.getName());
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        bm.compress(Bitmap.CompressFormat.JPEG,80,bytes);
+        bm.recycle();
+        String b64=Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP);
+        out.write((",{\"inline_data\":{\"mime_type\":\"image/jpeg\",\"data\":\""+b64+"\"}}").getBytes("UTF-8"));
+    }
+    out.write("]}]}".getBytes("UTF-8"));
+    out.close();
+    uploadFinished=System.currentTimeMillis();
+    int status=conn.getResponseCode();
+    responseStarted=System.currentTimeMillis();
+    httpStatus=status;
+    InputStream stream=(status>=200 && status<300)?conn.getInputStream():conn.getErrorStream();
+    if(stream==null) throw new Exception("Empty HTTP response stream ("+status+")");
+    BufferedReader reader=new BufferedReader(new InputStreamReader(stream,"UTF-8"));
+    StringBuilder body=new StringBuilder();String line;
+    while((line=reader.readLine())!=null) body.append(line);
+    reader.close();
+    JSONObject response=new JSONObject(body.toString());
+    if(status<200 || status>=300) {
+        resultStatus="HTTP "+status;
+        return "error: Gemini HTTP "+status+": "+body.toString();
+    }
+    JSONObject usage=response.optJSONObject("usageMetadata");
+    if(usage!=null) {
+        usageText=usage.toString();
+        tasker.setVariable("gemini_usage",usageText);
+    }
+    JSONArray candidates=response.optJSONArray("candidates");
+    if(candidates==null || candidates.length()==0) {
+        resultStatus="NO CANDIDATE";
+        return "error: No Gemini candidate: "+body.toString();
+    }
+    JSONObject content=candidates.getJSONObject(0).optJSONObject("content");
+    if(content==null) { resultStatus="NO CONTENT"; return "error: Gemini returned no content."; }
+    JSONArray parts=content.optJSONArray("parts");
+    if(parts==null) { resultStatus="NO TEXT PARTS"; return "error: Gemini returned no text parts."; }
+    StringBuilder result=new StringBuilder();
+    for(int i=0;i<parts.length();i++){
+        String t=parts.getJSONObject(i).optString("text","");
+        if(t.length()>0) result.append(t);
+    }
+    String output=result.toString().trim();
+    output=output.replace("```plaintext","```").replace("```text","```");
+    // Preserve blank lines between addresses; remove only enclosing code fences.
+    if(output.startsWith("```")) output=output.substring(3);
+    if(output.endsWith("```")) output=output.substring(0,output.length()-3);
+    if(output.startsWith("\r\n")) output=output.substring(2);
+    else if(output.startsWith("\n")) output=output.substring(1);
+    if(output.endsWith("\r\n")) output=output.substring(0,output.length()-2);
+    else if(output.endsWith("\n")) output=output.substring(0,output.length()-1);
+    loggedAddresses=output;
+    String[] addresses=output.split("\\r?\\n",-1);
+    if(addresses.length!=imageCount) {
+        resultStatus="INVALID LINE COUNT "+addresses.length;
+        return "error: Gemini returned "+addresses.length+" lines instead of "+imageCount+".\n"+output;
+    }
+    StringBuilder fileList=new StringBuilder(),addrList=new StringBuilder();
+    for(int i=0;i<imageCount;i++){
+        if(i>0){fileList.append("\n");addrList.append("\n");}
+        fileList.append(((File)images.get(i)).getAbsolutePath());
+        addrList.append(addresses[i].trim());
+    }
+    tasker.setVariable("ticket_files",fileList.toString());
+    tasker.setVariable("ticket_addrs",addrList.toString());
+    tasker.setVariable("lines_down","12");
+    resultStatus="OK "+imageCount+"/"+imageCount;
+    // Critical production compatibility: downstream Tasker parses return as
+    // a fenced newline-separated address list, not an OK status message.
+    return "```\n"+addrList.toString()+"\n```";
+} catch(Exception ex){
+    resultStatus="EXCEPTION "+ex.getClass().getSimpleName();
+    return "error: "+ex.toString();
+} finally {
+    testFinished=System.currentTimeMillis();
+    long totalMs=testFinished-testStart;
+    long uploadMs=(uploadFinished>0)?uploadFinished-testStart:-1;
+    long waitMs=(responseStarted>0 && uploadFinished>0)?responseStarted-uploadFinished:-1;
+    long downloadMs=(responseStarted>0)?testFinished-responseStarted:-1;
+    String report="Gemini production | Model: "+model+" | "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(new java.util.Date(testFinished))
+      +"\nFolder: "+folder+" | Images: "+imageCount
+      +"\nStatus: "+resultStatus+" | HTTP: "+httpStatus
+      +"\nTotal seconds: "+(totalMs/1000.0)
+      +"\nUpload seconds (includes local image preparation): "+(uploadMs<0?"N/A":String.valueOf(uploadMs/1000.0))
+      +"\nServer wait seconds (to response headers): "+(waitMs<0?"N/A":String.valueOf(waitMs/1000.0))
+      +"\nResponse read and parsing seconds: "+(downloadMs<0?"N/A":String.valueOf(downloadMs/1000.0))
+      +"\nToken usage: "+usageText
+      +"\nReturned addresses:\n"+loggedAddresses+"\n------------------------------\n";
+    tasker.setVariable("gemini_performance",report);
+    try {
+        FileWriter fw=new FileWriter(logPath,true);
+        fw.write(report);
+        fw.close();
+    } catch(Exception logEx) {
+        tasker.setVariable("gemini_log_error",logEx.toString());
+    }
+    if(conn!=null) conn.disconnect();
+}

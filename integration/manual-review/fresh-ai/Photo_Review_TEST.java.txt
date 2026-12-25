@@ -1,0 +1,346 @@
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Application;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import io.reactivex.subjects.SingleSubject;
+
+/* -------- Helpers -------- */
+dp(ctx, v) {
+  d = ctx.getResources().getDisplayMetrics().density;
+  return (int)(v * d + 0.5f);
+}
+
+/* Decode a scaled bitmap to avoid OOM on big photos */
+decodeScaled(path, reqW, reqH) {
+  o = new BitmapFactory.Options();
+  o.inJustDecodeBounds = true;
+  BitmapFactory.decodeFile(path, o);
+
+  inSample = 1;
+  w = o.outWidth;
+  h = o.outHeight;
+  while ((w / inSample) > reqW * 2 || (h / inSample) > reqH * 2) {
+    inSample *= 2;
+  }
+
+  o2 = new BitmapFactory.Options();
+  o2.inSampleSize = Math.max(1, inSample);
+  o2.inPreferredConfig = Bitmap.Config.RGB_565;
+  return BitmapFactory.decodeFile(path, o2);
+}
+
+/* -------- Main -------- */
+
+List filePaths = new ArrayList();
+List fileAddrs = new ArrayList();
+
+/* Gather files from Tasker array, newline-separated string, or single variable */
+if (tasker.getVariable("ticket_files1") != null) {
+    idx = 1;
+    while (true) {
+        p = tasker.getVariable("ticket_files" + idx);
+        if (p == null || p.trim().length() == 0) break;
+        a = tasker.getVariable("ticket_addrs" + idx);
+        filePaths.add(p.trim());
+        fileAddrs.add(a != null ? a.trim() : "");
+        idx++;
+    }
+} else {
+    singleFiles = tasker.getVariable("ticket_files");
+    singleAddrs = tasker.getVariable("ticket_addrs");
+    if (singleFiles != null && singleFiles.trim().length() > 0) {
+        if (singleFiles.indexOf("\n") != -1) {
+            String[] paths = singleFiles.split("\n");
+            String[] addrs = singleAddrs != null ? singleAddrs.split("\n") : new String[0];
+            for (i = 0; i < paths.length; i++) {
+                if (paths[i].trim().length() > 0) {
+                    filePaths.add(paths[i].trim());
+                    fileAddrs.add(i < addrs.length ? addrs[i].trim() : "");
+                }
+            }
+        } else {
+            filePaths.add(singleFiles.trim());
+            fileAddrs.add(singleAddrs != null ? singleAddrs.trim() : "");
+        }
+    }
+}
+
+count = filePaths.size();
+
+/* Signal to keep the script running until the dialog is closed and return a result */
+dialogDoneSignal = SingleSubject.create();
+
+/* UI must be created on the main thread using an Activity context */
+uiConsumer = new Consumer() {
+  accept(Object activityObj) {
+    activity = (Activity) activityObj;
+
+    /* Register lifecycle callbacks to dismiss the dialog if the app goes to the background */
+    app = activity.getApplication();
+    lifecycleCallbacks = new Application.ActivityLifecycleCallbacks() {
+        /* API 29+ adds Pre/Post lifecycle methods. BeanShell requires them to be declared to avoid MethodNotFound errors. */
+        onActivityPreCreated(Activity a, Bundle b) {}
+        onActivityCreated(Activity a, Bundle b) {}
+        onActivityPostCreated(Activity a, Bundle b) {}
+        
+        onActivityPreStarted(Activity a) {}
+        onActivityStarted(Activity a) {}
+        onActivityPostStarted(Activity a) {}
+        
+        onActivityPreResumed(Activity a) {}
+        onActivityResumed(Activity a) {}
+        onActivityPostResumed(Activity a) {}
+        
+        onActivityPrePaused(Activity a) {}
+        onActivityPaused(Activity a) {
+            if (a.equals(activity)) {
+                /* In the isolated fresh AI test, loss of focus is not approval. */
+                dialogDoneSignal.onSuccess("abort");
+                a.finish();
+            }
+        }
+        onActivityPostPaused(Activity a) {}
+        
+        onActivityPreStopped(Activity a) {}
+        onActivityStopped(Activity a) {}
+        onActivityPostStopped(Activity a) {}
+        
+        onActivityPreSaveInstanceState(Activity a, Bundle b) {}
+        onActivitySaveInstanceState(Activity a, Bundle b) {}
+        onActivityPostSaveInstanceState(Activity a, Bundle b) {}
+        
+        onActivityPreDestroyed(Activity a) {}
+        onActivityDestroyed(Activity a) {
+            if (a.equals(activity)) {
+                /* Clean up the callback to prevent memory leaks */
+                app.unregisterActivityLifecycleCallbacks(this);
+            }
+        }
+        onActivityPostDestroyed(Activity a) {}
+        
+        /* API 31+ adds onActivityConfigurationChanged */
+        onActivityConfigurationChanged(Activity a) {}
+    };
+    app.registerActivityLifecycleCallbacks(lifecycleCallbacks);
+
+    if (count <= 0) {
+      builder = new AlertDialog.Builder(activity);
+      builder.setTitle("Review Tickets");
+      /* Removed ticket_files array to prevent Tasker from replacing it with the file path and confusing the user */
+      builder.setMessage("No items found in ticket_files.");
+      builder.setCancelable(false);
+      builder.setPositiveButton("OK", new DialogInterface.OnClickListener() {
+        onClick(DialogInterface d, int which) {
+          dialogDoneSignal.onSuccess("abort");
+          activity.finish();
+        }
+      });
+      builder.show();
+      return;
+    }
+
+    /* Outer scroll */
+    sv = new ScrollView(activity);
+    list = new LinearLayout(activity);
+    list.setOrientation(LinearLayout.VERTICAL);
+    /* ScrollView uses FrameLayout.LayoutParams, not ScrollView.LayoutParams */
+    sv.addView(list, new FrameLayout.LayoutParams(
+      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ));
+
+    overlayTexts = new TextView[count];
+
+    pad = dp(activity, 10);
+    cardMargin = dp(activity, 10);
+    overlayPad = dp(activity, 8);
+
+    /* Target display size for each image in the list */
+    reqW = (int)(activity.getResources().getDisplayMetrics().widthPixels * 0.90f);
+    reqH = dp(activity, 420);
+
+    /* Get the number of lines to move the text box down */
+    linesDownStr = tasker.getVariable("lines_down");
+    linesDown = 0;
+    if (linesDownStr != null && linesDownStr.trim().length() > 0) {
+        try { linesDown = Integer.parseInt(linesDownStr.trim()); } catch (Exception e) {}
+    }
+
+    for (i = 0; i < count; i++) {
+      idxStr = String.valueOf(i);
+      
+      path = (String) filePaths.get(i);
+      addr = (String) fileAddrs.get(i);
+
+      /* Card container */
+      cardWrap = new LinearLayout(activity);
+      cardWrap.setOrientation(LinearLayout.VERTICAL);
+      cardLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+      );
+      cardLp.setMargins(cardMargin, cardMargin, cardMargin, cardMargin);
+      cardWrap.setLayoutParams(cardLp);
+      cardWrap.setPadding(pad, pad, pad, pad);
+
+      /* A simple border-ish background */
+      cardWrap.setBackgroundColor(Color.argb(20, 0, 0, 0));
+
+      /* FrameLayout = image + overlay text */
+      frame = new FrameLayout(activity);
+      frameLp = new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+      );
+      frame.setLayoutParams(frameLp);
+
+      iv = new ImageView(activity);
+      iv.setAdjustViewBounds(true);
+      iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+      bm = null;
+      try { bm = decodeScaled(path, reqW, reqH); } catch (Exception e) { bm = null; }
+      if (bm != null) iv.setImageBitmap(bm);
+
+      frame.addView(iv, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+      ));
+
+      tv = new TextView(activity);
+      overlayTexts[i] = tv;
+      tv.setText(addr);
+      tv.setTextColor(Color.RED);
+      tv.setTypeface(Typeface.DEFAULT_BOLD);
+      tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+      tv.setPadding(overlayPad, overlayPad, overlayPad, overlayPad);
+      tv.setBackgroundColor(Color.argb(170, 0, 0, 0));
+      tv.setMaxLines(4);
+
+      tvLp = new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+      );
+      tvLp.gravity = Gravity.TOP;
+      /* Apply top margin based on the requested number of lines down */
+      tvLp.topMargin = linesDown * tv.getLineHeight();
+      frame.addView(tv, tvLp);
+
+      cardWrap.addView(frame);
+
+      /* Optional: show filename underneath */
+      small = new TextView(activity);
+      small.setText(path);
+      small.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+      small.setTextColor(Color.DKGRAY);
+      small.setPadding(0, dp(activity, 6), 0, 0);
+      cardWrap.addView(small);
+
+      /* Store the index in the tag to avoid closure issues in BeanShell */
+      cardWrap.setTag(idxStr);
+      cardWrap.setClickable(true);
+      cardWrap.setOnClickListener(new View.OnClickListener() {
+        onClick(View v) {
+          clickedIdxStr = (String) v.getTag();
+          clickedIdx = Integer.parseInt(clickedIdxStr);
+          current = overlayTexts[clickedIdx].getText().toString();
+
+          et = new EditText(activity);
+          et.setText(current);
+          et.setSelection(et.getText().length());
+          et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+
+          editBuilder = new AlertDialog.Builder(activity);
+          displayIdx = clickedIdx + 1;
+          editBuilder.setTitle("Edit Address (" + displayIdx + " of " + count + ")");
+          editBuilder.setView(et);
+          editBuilder.setNegativeButton("Cancel", null);
+          editBuilder.setPositiveButton("Save", new DialogInterface.OnClickListener() {
+            onClick(DialogInterface d, int which) {
+              updated = et.getText().toString().trim();
+              overlayTexts[clickedIdx].setText(updated);
+              
+              /* Update the list in memory */
+              fileAddrs.set(clickedIdx, updated);
+              
+              /* Check if Tasker is using arrays or a single newline-separated variable */
+              isArr = tasker.getVariable("ticket_files1") != null;
+              if (isArr) {
+                  taskerIdx = clickedIdx + 1;
+                  tasker.setVariable("ticket_addrs" + taskerIdx, updated);
+              } else {
+                  /* Reconstruct the newline-separated string for single-variable mode */
+                  sb = new StringBuilder();
+                  for (j = 0; j < fileAddrs.size(); j++) {
+                      if (j > 0) sb.append("\n");
+                      sb.append((String) fileAddrs.get(j));
+                  }
+                  tasker.setVariable("ticket_addrs", sb.toString());
+              }
+            }
+          });
+          
+          /* Create the dialog and set its gravity to the bottom of the screen */
+          editDialog = editBuilder.create();
+          window = editDialog.getWindow();
+          if (window != null) {
+              window.setGravity(Gravity.BOTTOM);
+          }
+          editDialog.show();
+        }
+      });
+
+      list.addView(cardWrap);
+    }
+
+    /* Show the main dialog */
+    mainBuilder = new AlertDialog.Builder(activity);
+    mainBuilder.setTitle("Review Tickets (" + count + ")");
+    mainBuilder.setView(sv);
+    mainBuilder.setCancelable(false);
+    mainBuilder.setPositiveButton("Done", new DialogInterface.OnClickListener() {
+      onClick(DialogInterface d, int which) {
+        dialogDoneSignal.onSuccess("done");
+        activity.finish();
+      }
+    });
+    /* Using NeutralButton places it on the far left of the dialog */
+    mainBuilder.setNeutralButton("Abort", new DialogInterface.OnClickListener() {
+      onClick(DialogInterface d, int which) {
+        dialogDoneSignal.onSuccess("abort");
+        activity.finish();
+      }
+    });
+    mainBuilder.show();
+  }
+};
+
+/* Execute the UI code and wait for the user to click Done/Abort or for the app to background */
+tasker.doWithActivity(uiConsumer);
+
+/* Get the result. Set a local variable instead of throwing an exception to avoid Tasker errors. */
+result = dialogDoneSignal.blockingGet();
+if ("abort".equals(result)) {
+    tasker.setVariable("ticket_aborted", "true");
+} else {
+    tasker.setVariable("ticket_aborted", "false");
+}
+
+/* Return the result directly so it populates the Return variable in Tasker */
+return result;

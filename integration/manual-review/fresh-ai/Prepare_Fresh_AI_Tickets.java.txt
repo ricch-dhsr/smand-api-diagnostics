@@ -1,0 +1,109 @@
+/* Fresh AI test: resolve a real ticket folder without changing global production variables. */
+import java.io.*;
+import java.util.*;
+import com.joaomgcd.taskerm.action.java.JavaCodeException;
+String reviewVar(String name) {
+    String value = tasker.getVariable(name);
+    if (value == null || value.equals("%" + name)) return "";
+    return value.trim();
+}
+
+/* Reuse the confirmed Picture Reorder v0.2.3 address key; no fuzzy matches. */
+String reviewTicketKey(String value) {
+    int separator = value.indexOf(0x2022);
+    if (separator >= 0) value = value.substring(0, separator);
+    String v = value.toLowerCase(java.util.Locale.US).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    v = v.replaceFirst(" (?:ma|massachusetts)(?: \\d{5}(?: \\d{4})?)?$", "").replaceFirst(" \\d{5}(?: \\d{4})?$", "");
+    String[] shortWords = {"st","rd","ave","ln","dr","ct","hwy","pl","ter","blvd"};
+    String[] longWords = {"street","road","avenue","lane","drive","court","highway","place","terrace","boulevard"};
+    for (int i=0; i<shortWords.length; i++) v=v.replaceAll("\\b"+shortWords[i]+"\\b",longWords[i]);
+    return v.trim();
+}
+
+String reviewRouteName(String value) {
+    if (value.toLowerCase(java.util.Locale.US).endsWith(".json")) value=value.substring(0,value.length()-5);
+    return value;
+}
+
+void reviewAddFolder(java.util.List folders, File candidate) {
+    if (candidate == null || !candidate.isDirectory()) return;
+    try {
+        File canonical = candidate.getCanonicalFile();
+        if (!folders.contains(canonical)) folders.add(canonical);
+    } catch (Exception ignored) {}
+}
+
+/* Prefer the actual active route folder; otherwise find the exact named folder. */
+File reviewRouteFolder(String route, String root, String activeName, String activePath) throws Exception {
+    if (route.length()==0 || route.equals(".") || route.equals("..") || route.contains("/") || route.contains("\\")) throw new Exception("Missing or invalid route name");
+    if (root.length()>0) {
+        File base=new File(root);
+        if (!base.isAbsolute()) throw new Exception("Ticket root must be an absolute folder path");
+        File dir=new File(base,route);
+        if (!dir.isDirectory()) throw new Exception("Route folder not found under configured ticket root: "+route);
+        if (!base.getCanonicalFile().equals(dir.getCanonicalFile().getParentFile())) throw new Exception("Route folder outside configured root");
+        return dir.getCanonicalFile();
+    }
+    if (route.equals(reviewRouteName(activeName)) && activePath.length()>0) {
+        File dir=new File(activePath);
+        if (dir.isAbsolute() && route.equals(dir.getName()) && dir.isDirectory()) return dir.getCanonicalFile();
+    }
+    java.util.List folders=new java.util.ArrayList();
+    reviewAddFolder(folders,new File("/storage/emulated/0/A Pic Folders/All pics",route));
+    reviewAddFolder(folders,new File("/storage/emulated/0/OO Pics",route));
+    /* Use the mounted volume names instead of hardcoding the office SD-card ID. */
+    File[] volumes=new File("/storage").listFiles();
+    if (volumes!=null) for(int i=0;i<volumes.length;i++) {
+        String name=volumes[i].getName();
+        if (name.equals("emulated") || name.equals("self")) continue;
+        reviewAddFolder(folders,new File(volumes[i],"OO Pics/"+route));
+    }
+    if (folders.size()==0) throw new Exception("Route folder not found: "+route+" (check route name or set manual_review_ticket_root)");
+    if (folders.size()!=1) throw new Exception("Duplicate route folders; set manual_review_ticket_root to the intended picture root");
+    return (File) folders.get(0);
+}
+
+boolean reviewImage(File f) {
+    String name=f.getName().toLowerCase(java.util.Locale.US);
+    return name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp");
+}
+
+File reviewCheckedImage(File f,File folder) throws Exception {
+    if (f==null || !f.isAbsolute() || !reviewImage(f)) throw new Exception("Invalid ticket image path");
+    File canonical=f.getCanonicalFile();
+    if (!folder.equals(canonical.getParentFile())) throw new Exception("Ticket image is outside the selected route folder");
+    if (!canonical.isFile() || !canonical.canRead()) throw new Exception("Original ticket missing or unreadable");
+    return canonical;
+}
+
+
+tasker.setVariable("ai_test_pair_ok","false");
+tasker.setVariable("ai_photo_review_result","");
+tasker.setVariable("ai_ocr_raw_json","");
+tasker.setVariable("ticket_files","");
+tasker.setVariable("ticket_addrs","");
+String route=reviewRouteName(reviewVar("manual_review_route_name"));
+String root=reviewVar("ai_test_ticket_root");
+if("AUTO".equalsIgnoreCase(root))root="";
+File folder=reviewRouteFolder(route,root,"","");
+File[] all=folder.listFiles();
+if(all==null)throw new JavaCodeException("Cannot list original tickets");
+TreeMap ordered=new TreeMap(String.CASE_INSENSITIVE_ORDER);
+for(int i=0;i<all.length;i++){
+ File f=all[i];String n=f.getName().toLowerCase(Locale.US);
+ if(f.isFile()&&(n.endsWith(".jpg")||n.endsWith(".jpeg"))){
+  File canonical=reviewCheckedImage(f.getAbsoluteFile(),folder);
+  if(ordered.containsKey(f.getName()))throw new JavaCodeException("Duplicate case-insensitive ticket filename");
+  if(!canonical.equals(f.getAbsoluteFile()))throw new JavaCodeException("Unexpected ticket path or symbolic link");
+  ordered.put(f.getName(),canonical.getAbsolutePath());
+ }
+}
+if(ordered.size()<2||ordered.size()>100)throw new JavaCodeException("Select a test folder with 2 to 100 JPG/JPEG ticket photos");
+StringBuilder expected=new StringBuilder();
+Iterator it=ordered.values().iterator();
+while(it.hasNext()){if(expected.length()>0)expected.append("\n");expected.append((String)it.next());}
+tasker.setVariable("ai_expected_files",expected.toString());
+tasker.setVariable("ai_test_route_name",route);
+tasker.setVariable("ai_test_folder",folder.getAbsolutePath());
+tasker.setVariable("par1",folder.getAbsolutePath());
+return "Ready for fresh Gemini OCR: "+ordered.size()+" photos";
