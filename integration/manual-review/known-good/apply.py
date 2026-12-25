@@ -23,7 +23,7 @@ change('val answer=Intent().putExtra("request_id",productionRequestId).putExtra(
             .putExtra("known_good_snapshot_count",productionKnownPoints?.size ?: -1)
             .putExtra("known_good_visible_count",productionKnownVisible)
             .putExtra("known_good_state",productionKnownState)
-            .putExtra("known_good_ever_shown",productionKnownEverShown)'''.replace('?: "")','?: "")'))
+            .putExtra("known_good_ever_shown",productionKnownEverShown)''')
 change("productionHandler.removeCallbacksAndMessages(null)\n        reviewCloseOverlay()","productionHandler.removeCallbacksAndMessages(null)\n        productionSearchGeneration++\n        productionKnownRemove()\n        reviewCloseOverlay()")
 change("reviewDrawOverlay(row)\n        } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show(); if(productionMode && !productionFinished) productionForeground() }","reviewDrawOverlay(row)\n            if(productionMode) productionKnownSync()\n        } catch(e: Exception) { Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show(); if(productionMode && !productionFinished) productionForeground() }")
 # Only the production diagnostics receive the read-only nearby list. Never expose it to provider selection or Fit.
@@ -39,7 +39,8 @@ change('for(name in listOf("google","massgis")) {\n            val candidates=ev
         } else for(name in listOf("google","massgis")) {
             val candidates=evidence?.optJSONArray(name)''')
 # In prior pre4, evidence.actual is already embedded. Keep all original location-management functions untouched.
-change("15.6.27 Tasker Manual Review Experimental","15.6.28 Tasker Known Good Review Experimental")
+assert s.count("15.6.27 Tasker Manual Review Experimental")==2
+s=s.replace("15.6.27 Tasker Manual Review Experimental","15.6.28 Tasker Known Good Review Experimental")
 p.write_text(s)
 shutil.copyfile(Path(__file__).with_name("KnownGoodReferenceSnapshot.java"),base/"KnownGoodReferenceSnapshot.java")
 helper=base/"OsmAndAidlHelper.java"
