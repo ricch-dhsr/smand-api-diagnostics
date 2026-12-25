@@ -2828,6 +2828,8 @@ jobs:
           java-version: '17'
       - name: Test Tasker route-ticket resolver
         run: python3 integration/manual-review/test_ticket_resolver.py
+      - name: Test Initial Save manual transaction
+        run: python3 integration/manual-review/initial-save/test_manual_integration.py
       - name: Cache Gradle dependencies
         uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK

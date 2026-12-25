@@ -1,0 +1,678 @@
+/* Initial_Save production candidate: v1.0-pre4, isolated integration test only.
+   Derived from the confirmed v1.0-pre2 SQLite verifier and v0.2 review bridge.
+   NEVER use on live route files. The test DB path and fixture marker are mandatory.
+   Input: address (newline list), key (optional Google key), manual_review_route_name
+   (optional if Current_list_name exists), manual_integration_mode (saved_route_test
+   or initial_save_test). Outputs: legacy return format, production_output,
+   manual_integration_summary and manual_integration_ready. No legacy writes. */
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.content.Intent;
+import android.content.ClipData;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.text.Normalizer;
+import java.util.regex.*;
+import org.json.*;
+String base = "/storage/emulated/0/Oil address/Address_Redesign/";
+Map mapping = new HashMap();
+List towns = new ArrayList();
+Map keys = new HashMap();
+Map mg = new HashMap();
+String apos(String s) { return s.replaceAll("(?i)(?<=\\w)['’](?=s\\b)", ""); }
+String[] norm(String input) {
+ String s=apos(input).replaceAll("(?i)\\b(street|st|road|rd|avenue|ave|drive|dr|lane|ln|court|ct|circle|cir|place|pl)\\.?\\s+#\\s*(\\d+[a-z]?)(?=\\s*,)", "$1 apt $2");
+ s=Normalizer.normalize(s,Normalizer.Form.NFKC).toLowerCase(Locale.US).trim();
+ s=s.replaceAll("\\b(?:ma|massachusetts)\\s*(?:\\d{5}(?:-\\d{4})?)?\\s*$", "").replaceAll("^[ ,]+|[ ,]+$", "").replaceAll("\\s+\\d{5}(?:-\\d{4})?$", "").replaceAll("^[ ,]+|[ ,]+$", "");
+ String town="", flags="";
+ for(int j=0;j<towns.size();j++){String t=(String)towns.get(j);if(s.endsWith(" "+t)||s.endsWith(","+t)){town=t;s=s.substring(0,s.length()-t.length()).replaceAll("^[ ,]+|[ ,]+$", "");break;}}
+ if(town.length()==0)flags="missing_town";
+ List m=(List)mapping.get(town);if(m!=null){if(m.size()==1)town=(String)m.get(0);else if(m.size()>1)flags="ambiguous_community";}
+ s=s.replaceAll("(?<=\\d)\\s*&\\s*(?=\\d)"," & ").replaceAll("(?<=\\d)\\s*-\\s*(?=\\d)","-");
+ String[] words={"first","second","third","fourth","fifth"};String[] ord={"1st","2nd","3rd","4th","5th"};
+ for(int j=0;j<words.length;j++)s=s.replaceAll("\\b"+words[j]+"\\s+(?:floor|fl)\\b",ord[j]+" floor");
+ s=s.replaceAll("[/,-]+\\s*(?=(?:\\d+(?:st|nd|rd|th)\\s+(?:floor|fl)\\b|apt\\b|apartment\\b|unit\\b|lot\\b))"," ").replaceAll("[.,]"," ").replaceAll("\\b(apartment|apt)\\b\\s*#?\\s*","apt ").replaceAll("\\b(lot|unit)\\b\\s*#?\\s*","$1 ").replaceAll("\\bfl\\b","floor");
+ String[] shortS={"st","rd","ave","av","hwy","dr","ln","ct","cir","ter","pl","blvd","pkwy","trl","ext"};String[] longS={"street","road","avenue","avenue","highway","drive","lane","court","circle","terrace","place","boulevard","parkway","trail","extension"};
+ for(int j=0;j<shortS.length;j++)s=s.replaceAll("\\b"+shortS[j]+"\\b(?=\\s*(?:$|apt\\b|unit\\b|lot\\b|#|\\d+(?:st|nd|rd|th)\\s+floor\\b))",longS[j]);
+ String[] dirs={"n","s","e","w"};String[] full={"north","south","east","west"};for(int j=0;j<4;j++)s=s.replaceAll("^(\\d+(?:-\\d+)?\\s+)"+dirs[j]+"\\s+","$1"+full[j]+" ");
+ s=s.trim().replaceAll("\\s+"," ");String g=s.replaceAll("\\s+(?:(?:apt|unit)\\s+[\\w-]+|\\d+(?:st|nd|rd|th)\\s+floor)$","");
+ /* Recognize only explicit trailing delivery descriptors after a street suffix. */
+ String cleaned=g.replaceAll("(?i)(\\b(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|highway|hwy|court|ct|circle|cir|place|pl|terrace|ter|boulevard|blvd|parkway|pkwy|trail|trl))\\s*(?:[/\\-]\\s*house|\\s+downstairs\\s+[a-z])$","$1");
+ if(!cleaned.equals(g)){g=cleaned;for(int j=0;j<shortS.length;j++)g=g.replaceAll("\\b"+shortS[j]+"\\b$",longS[j]);}
+ if(s.contains("#")||s.matches(".*\\b(?:apt|unit|lot)$")||!s.matches("^\\d.*"))flags="unsupported";
+ return new String[]{(s+" "+town).trim(),(g+" "+town).trim(),flags};
+}
+void addKey(String address,int id){String k=norm(address)[0];Set h=(Set)keys.get(k);if(h==null){h=new HashSet();keys.put(k,h);}h.add(Integer.valueOf(id));}
+JSONObject lookup(String address){
+ String[] n=norm(address);String d=n[0],g=n[1];JSONObject o=new JSONObject();o.put("delivery_key",d);o.put("geographic_key",g);
+ Set h=(Set)keys.get(d);if(h!=null&&!h.isEmpty()){if(h.size()==1){o.put("status","known_good");o.put("location_id",h.iterator().next());}else o.put("status","review");return o;}
+ if(d.matches(".*(?:leisure woods|pioneer place|lori circle|\\b519 east river street\\b|\\b739 daniel shays highway\\b|\\b113 new athol road\\b|ronny court|carol circle|earl drive|jeri drive|joanne drive|millers river drive|robert drive|106 patricia lane).*")){o.put("status","review");o.put("reason","park lookup deferred");return o;}
+ if(n[2].length()>0||g.matches("^\\d+\\s*(?:&|-|\\d+/)\\s*\\d+.*")){o.put("status","review");return o;}
+ List rows=(List)mg.get(g);JSONArray ids=new JSONArray();o.put("massgis_ids",ids);boolean ok=rows!=null&&!rows.isEmpty();double lat=0,lon=0;
+ if(rows!=null)for(int j=0;j<rows.size();j++){JSONObject r=(JSONObject)rows.get(j);ids.put(r.getInt("id"));double x=r.optDouble("lat",Double.NaN),y=r.optDouble("lon",Double.NaN);if(j==0){lat=x;lon=y;}String t=r.optString("type");if(Double.isNaN(x)||Double.isNaN(y)||x!=lat||y!=lon||!(t.equals("BC")||t.equals("BEP")||t.equals("BMP")))ok=false;}
+ o.put("status",ok?"needs_google":"review");if(ok){JSONArray xy=new JSONArray();xy.put(lat);xy.put(lon);o.put("massgis_coords",xy);if(!d.equals(g))o.put("delivery_identity_confirmation_required",true);}return o;
+}
+
+Map accounts=new HashMap(); Map locs=new HashMap(); Map parkKnown=new HashMap(); Map manual=new HashMap();
+String cleanPark(String a){String s=a.toLowerCase(Locale.US).trim().replaceAll("\\bma(?:ssachusetts)?\\b(?:\\s+\\d{5})?\\s*$","").replaceAll("[,.;]"," ").replaceAll("\\s+"," ").trim();String[] x={"st","rd","hwy","e","dr","ct"};String[] y={"street","road","highway","east","drive","court"};for(int i=0;i<x.length;i++)s=s.replaceAll("\\b"+x[i]+"\\b",y[i]);return s;}
+String[] numbers={"519","739","113"};String[] streets={"EAST RIVER STREET","DANIEL SHAYS HIGHWAY","NEW ATHOL ROAD"};String[] sites={"LEISURE WOODS","MILLER'S WOODS AND RIVER BEND","PIONEER PLACE CONDOMINIUMS"};String[] ptowns={"ORANGE","ATHOL","ORANGE"};String[] pnames={"leisure","daniel","pioneer"};
+String park(String a){Matcher m=Pattern.compile("(.+) (orange|athol)").matcher(cleanPark(a));if(!m.matches())return "";String s=m.group(1),t=m.group(2);String u="([0-9]+[a-z]?)",q="(?:lot|unit|apt|apartment|#)\\s*";for(int i=0;i<3;i++){if(!t.equalsIgnoreCase(ptowns[i])&&!(i==1&&t.equals("orange")))continue;String b=numbers[i]+" "+streets[i].toLowerCase(Locale.US);List pats=new ArrayList();pats.add(b+"\\s*"+q+u);pats.add("#\\s*"+u+" "+b);pats.add(numbers[i]+"-"+u+" "+streets[i].toLowerCase(Locale.US));if(i==0){pats.add(u+" leisure woods");pats.add("leisure woods "+q+u);if(s.equals("106 patricia lane"))return "leisure:106";}if(i==2)pats.add(u+" pioneer place");if(i==1){if(t.equals("athol"))pats.add(u+" (?:ronny court|carol circle|earl drive|jeri drive|joanne drive|millers river drive|robert drive)");if(s.equals("156 lori circle"))return "daniel:156";}for(int j=0;j<pats.size();j++){Matcher p=Pattern.compile((String)pats.get(j)).matcher(s);if(p.matches())return pnames[i]+":"+p.group(1).toUpperCase(Locale.US);}}return "";}
+void addSet(Map map,String k,Object v){Set h=(Set)map.get(k);if(h==null){h=new HashSet();map.put(k,h);}h.add(v);}
+JSONObject known(JSONObject o,Set h){if(h.size()!=1){o.put("status","review");return o;}Object id=h.iterator().next();o.put("status","known_good");o.put("location_id",id);o.put("coords",locs.get(id));return o;}
+JSONObject verify(JSONObject item,SQLiteDatabase db){String a=item.getString("address"),account=item.optString("account","");boolean ignore=item.optBoolean("ignore_known",false);String[] n=norm(a);JSONObject o=new JSONObject();o.put("delivery_key",n[0]);o.put("geographic_key",n[1]);Set h=(Set)keys.get(n[0]);Set ac=(Set)accounts.get(account);if(!ignore){if(ac!=null&&!ac.isEmpty()){if(ac.size()!=1||h==null||!h.contains(ac.iterator().next())){o.put("status","review");o.put("reason","account/address conflict");return o;}h=ac;}if(h!=null&&!h.isEmpty())return known(o,h);}
+String p=park(a);if(p.length()>0){Set ph=(Set)parkKnown.get("text:"+cleanPark(a));if(ph==null||ph.isEmpty())ph=(Set)parkKnown.get(p);if(ph!=null&&!ph.isEmpty()){if(ignore){o.put("status","review");return o;}return known(o,ph);}Set mh=(Set)manual.get(p);if(mh!=null){o.put("status",mh.size()==1?"manual_override_candidate":"review");if(mh.size()==1)o.put("coords",new JSONArray().put(new JSONArray((String)mh.iterator().next())));return o;}String[] pp=p.split(":");int ix=0;while(!pnames[ix].equals(pp[0]))ix++;Cursor pc=null;JSONArray ids=new JSONArray();double lat=0,lon=0;boolean ok=true;int count=0;try{pc=db.rawQuery("select id,point_type,lat,lon from massgis where number=? and street=? and site=? and upper(unit)=? and (town=? or town=?) order by id",new String[]{numbers[ix],streets[ix],sites[ix],pp[1],ptowns[ix],ix==1?"ORANGE":ptowns[ix]});while(pc.moveToNext()){ids.put(pc.getInt(0));String typ=pc.getString(1);double x=pc.getDouble(2),y=pc.getDouble(3);if(count==0){lat=x;lon=y;}if(pc.isNull(2)||pc.isNull(3)||x!=lat||y!=lon||!("BC".equals(typ)||"BEP".equals(typ)))ok=false;count++;}}finally{if(pc!=null)pc.close();}o.put("candidate_ids",ids);o.put("status",ok&&count>0?"eligible_massgis":"review");if(ok&&count>0)o.put("coords",new JSONArray().put(lat).put(lon));return o;}
+/* Use the proven ordinary lookup. */
+if(ignore&&h!=null)keys.remove(n[0]);try{o=lookup(a);}finally{if(ignore&&h!=null)keys.put(n[0],h);}if(!"needs_google".equals(o.optString("status")))return o;
+JSONObject g=item.optJSONObject("google");if(g==null)return o;
+o.put("status","review");
+String precision=g.optString("location_type");
+Object partial=g.opt("partial_match");
+o.put("google_partial_value",String.valueOf(partial));
+o.put("google_partial_type",partial==null?"missing":partial.getClass().getName());
+o.put("google_precision",precision);
+/* Require an explicit JSON Boolean false; missing or malformed values fail closed. */
+if(!(partial instanceof Boolean)||!"false".equals(String.valueOf(partial))){o.put("reason","Google partial or invalid partial flag");return o;}
+if(!precision.equals("ROOFTOP")){o.put("reason","Google uncertain precision");return o;}
+String street=g.optString("street_address"),town=g.optString("town");
+if(street.length()==0||town.length()==0){o.put("reason","Google address components missing");return o;}
+String[] gn=norm(street+", "+town+", MA");
+o.put("google_geographic_key",gn[1]);o.put("google_normalization_flags",gn[2]);o.put("google_state",g.optString("state"));
+String expectedTown="",actualTown="";
+for(int j=0;j<towns.size();j++){String t=(String)towns.get(j);if(expectedTown.length()==0&&n[1].endsWith(" "+t))expectedTown=t;if(actualTown.length()==0&&gn[1].endsWith(" "+t))actualTown=t;}
+if(!expectedTown.equals(actualTown)){o.put("reason","Google silently changed locality (complete geocode match).");return o;}
+if(!gn[1].equals(n[1])||gn[2].length()>0||!g.optString("state").equals("MA")){o.put("reason","Google geographic identity differs");return o;}
+JSONArray xy=g.optJSONArray("coords");if(xy==null||xy.length()!=2){o.put("reason","invalid coordinates");return o;}
+double x=xy.optDouble(0,Double.NaN),y=xy.optDouble(1,Double.NaN);
+if(Double.isNaN(x)||Double.isNaN(y)||Math.abs(x)>90||Math.abs(y)>180){o.put("reason","invalid coordinates");return o;}
+JSONArray m=o.getJSONArray("massgis_coords");double dist=Math.hypot((x-m.getDouble(0))*111195,(y-m.getDouble(1))*111195*Math.cos(Math.toRadians(x)));
+o.put("distance_m",Math.round(dist*100.0)/100.0);double limit=precision.equals("ROOFTOP")?25:10;o.put("threshold_m",limit);
+if(dist>limit){o.put("reason","coordinate disagreement");return o;}
+o.put("status","eligible_dual_source");o.put("reason","provisional distance agreement");o.put("coords",xy);return o;}
+
+
+JSONObject liveGoogle(String address,String key,JSONObject evidence){
+ HttpURLConnection conn=null; BufferedReader reader=null;
+ try{
+ if(key==null||key.trim().length()==0||key.startsWith(String.valueOf((char)37)))throw new Exception("missing key");
+ URL url=new URL("https://maps.googleapis.com/maps/api/geocode/json?address="+URLEncoder.encode(address,"UTF-8")+"&key="+URLEncoder.encode(key,"UTF-8"));
+ conn=(HttpURLConnection)url.openConnection();conn.setConnectTimeout(10000);conn.setReadTimeout(10000);conn.setInstanceFollowRedirects(false);
+ int http=conn.getResponseCode();evidence.put("http",http);if(http!=200)return null;
+ reader=new BufferedReader(new InputStreamReader(conn.getInputStream(),"UTF-8"));StringBuilder b=new StringBuilder();String line;while((line=reader.readLine())!=null)b.append(line);
+ JSONObject response=new JSONObject(b.toString());evidence.put("google_status",response.optString("status"));if(!"OK".equals(response.optString("status")))return null;
+ JSONArray results=response.getJSONArray("results");evidence.put("result_count",results.length());if(results.length()!=1)return null;
+ JSONObject r=results.getJSONObject(0),g=new JSONObject();JSONArray components=r.getJSONArray("address_components");String number="",street="",town="",state="";
+ for(int i=0;i<components.length();i++){JSONObject c=components.getJSONObject(i);JSONArray types=c.getJSONArray("types");for(int j=0;j<types.length();j++){String t=types.getString(j);if(t.equals("street_number"))number=c.getString("long_name");if(t.equals("route"))street=c.getString("long_name");if(t.equals("locality"))town=c.getString("long_name");if(t.equals("administrative_area_level_1"))state=c.getString("short_name");}}
+ g.put("street_address",number.length()>0&&street.length()>0?number+" "+street:"");g.put("town",town);g.put("state",state);g.put("partial_match",r.has("partial_match")?r.get("partial_match"):Boolean.FALSE);JSONObject geometry=r.getJSONObject("geometry"),xy=geometry.getJSONObject("location");g.put("location_type",geometry.getString("location_type"));g.put("coords",new JSONArray().put(xy.getDouble("lat")).put(xy.getDouble("lng")));evidence.put("google",g);return g;
+ }catch(Exception ex){evidence.put("error",ex.getClass().getSimpleName());return null;}finally{if(reader!=null)try{reader.close();}catch(Exception ignored){}if(conn!=null)conn.disconnect();}
+}
+
+long saveNew(SQLiteDatabase db,String a,JSONObject result,JSONObject evidence) {
+ String status=result.optString("status");
+ if(!("eligible_dual_source".equals(status)||"eligible_massgis".equals(status))||result.optBoolean("delivery_identity_confirmation_required",false))throw new Exception("Not eligible");
+ JSONArray xy=result.getJSONArray("coords"); double lat=xy.getDouble(0),lon=xy.getDouble(1);
+ if(Double.isNaN(lat)||Double.isNaN(lon)||lat<41||lat>43||lon< -74||lon> -69)throw new Exception("Invalid Massachusetts coordinates");
+ String k=norm(a)[0]; if(k.length()==0||norm(a)[2].length()>0)throw new Exception("Invalid key");
+ db.beginTransaction(); Cursor q=null;
+ try {
+ q=db.rawQuery("select address from locations union all select alias from aliases",null);
+ String pk=park(a);
+ while(q.moveToNext()){String existing=q.getString(0);if(k.equals(norm(existing)[0])||(pk.length()>0&&pk.equals(park(existing))))throw new Exception("Existing identity; rerun lookup");}q.close();q=null;
+ db.execSQL("CREATE TABLE IF NOT EXISTS production_verification_evidence(location_id INTEGER PRIMARY KEY REFERENCES locations(id), evidence_json TEXT NOT NULL)");
+ android.content.ContentValues v=new android.content.ContentValues();v.put("address",a);v.put("lookup_key",k);v.put("lat",Double.valueOf(lat));v.put("lon",Double.valueOf(lon));v.put("verified_by",status);v.put("verified_date",new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(new Date()));
+ long id=db.insertOrThrow("locations",null,v);
+ db.execSQL("INSERT INTO delivery_details(location_id,original_address,detail) VALUES(?,?,?)",new Object[]{Long.valueOf(id),a,""});
+ JSONArray ids=result.optJSONArray("massgis_ids");if(ids==null)ids=result.optJSONArray("candidate_ids");if(ids==null||ids.length()==0)throw new Exception("Missing MassGIS evidence");
+ for(int j=0;j<ids.length();j++)db.execSQL("INSERT INTO location_massgis_links(location_id,massgis_id) VALUES(?,?)",new Object[]{Long.valueOf(id),Long.valueOf(ids.getLong(j))});
+ db.execSQL("INSERT INTO production_verification_evidence(location_id,evidence_json) VALUES(?,?)",new Object[]{Long.valueOf(id),evidence.toString()});
+ db.setTransactionSuccessful();return id;
+ }finally{if(q!=null)q.close();db.endTransaction();}
+}
+
+
+String reviewVar(String name) {
+    String value = tasker.getVariable(name);
+    if (value == null || value.equals("%" + name)) return "";
+    return value.trim();
+}
+
+/* Reuse the confirmed Picture Reorder v0.2.3 address key; no fuzzy matches. */
+String reviewTicketKey(String value) {
+    int separator = value.indexOf(0x2022);
+    if (separator >= 0) value = value.substring(0, separator);
+    String v = value.toLowerCase(java.util.Locale.US).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    v = v.replaceFirst(" (?:ma|massachusetts)(?: \\d{5}(?: \\d{4})?)?$", "").replaceFirst(" \\d{5}(?: \\d{4})?$", "");
+    String[] shortWords = {"st","rd","ave","ln","dr","ct","hwy","pl","ter","blvd"};
+    String[] longWords = {"street","road","avenue","lane","drive","court","highway","place","terrace","boulevard"};
+    for (int i=0; i<shortWords.length; i++) v=v.replaceAll("\\b"+shortWords[i]+"\\b",longWords[i]);
+    return v.trim();
+}
+
+String reviewRouteName(String value) {
+    if (value.toLowerCase(java.util.Locale.US).endsWith(".json")) value=value.substring(0,value.length()-5);
+    return value;
+}
+
+void reviewAddFolder(java.util.List folders, File candidate) {
+    if (candidate == null || !candidate.isDirectory()) return;
+    try {
+        File canonical = candidate.getCanonicalFile();
+        if (!folders.contains(canonical)) folders.add(canonical);
+    } catch (Exception ignored) {}
+}
+
+/* Prefer the actual active route folder; otherwise find the exact named folder. */
+File reviewRouteFolder(String route, String root, String activeName, String activePath) throws Exception {
+    if (route.length()==0 || route.equals(".") || route.equals("..") || route.contains("/") || route.contains("\\")) throw new Exception("Missing or invalid route name");
+    if (root.length()>0) {
+        File base=new File(root);
+        if (!base.isAbsolute()) throw new Exception("Ticket root must be an absolute folder path");
+        File dir=new File(base,route);
+        if (!dir.isDirectory()) throw new Exception("Route folder not found under configured ticket root: "+route);
+        if (!base.getCanonicalFile().equals(dir.getCanonicalFile().getParentFile())) throw new Exception("Route folder outside configured root");
+        return dir.getCanonicalFile();
+    }
+    if (route.equals(reviewRouteName(activeName)) && activePath.length()>0) {
+        File dir=new File(activePath);
+        if (dir.isAbsolute() && route.equals(dir.getName()) && dir.isDirectory()) return dir.getCanonicalFile();
+    }
+    java.util.List folders=new java.util.ArrayList();
+    reviewAddFolder(folders,new File("/storage/emulated/0/A Pic Folders/All pics",route));
+    reviewAddFolder(folders,new File("/storage/emulated/0/OO Pics",route));
+    /* Use the mounted volume names instead of hardcoding the office SD-card ID. */
+    File[] volumes=new File("/storage").listFiles();
+    if (volumes!=null) for(int i=0;i<volumes.length;i++) {
+        String name=volumes[i].getName();
+        if (name.equals("emulated") || name.equals("self")) continue;
+        reviewAddFolder(folders,new File(volumes[i],"OO Pics/"+route));
+    }
+    if (folders.size()==0) throw new Exception("Route folder not found: "+route+" (check route name or set manual_review_ticket_root)");
+    if (folders.size()!=1) throw new Exception("Duplicate route folders; set manual_review_ticket_root to the intended picture root");
+    return (File) folders.get(0);
+}
+
+boolean reviewImage(File f) {
+    String name=f.getName().toLowerCase(java.util.Locale.US);
+    return name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp");
+}
+
+File reviewCheckedImage(File f,File folder) throws Exception {
+    if (f==null || !f.isAbsolute() || !reviewImage(f)) throw new Exception("Invalid ticket image path");
+    File canonical=f.getCanonicalFile();
+    if (!folder.equals(canonical.getParentFile())) throw new Exception("Ticket image is outside the selected route folder");
+    if (!canonical.isFile() || !canonical.canRead()) throw new Exception("Original ticket missing or unreadable");
+    return canonical;
+}
+
+/* Initial_Save's verified pair: ticket_addrs may be a line-separated string or array. */
+String reviewPairValue(String base,int index) {
+    String first=reviewVar(base+"1");
+    if (first.length()>0) return reviewVar(base+index);
+    String value=tasker.getVariable(base);
+    if (value==null || value.equals("%"+base)) return "";
+    String[] lines=value.split("\\r?\\n",-1);
+    if(index<1 || index>lines.length) return "";
+    return lines[index-1].trim();
+}
+
+/* Only use a live pair if it belongs to this exact active folder and route. */
+File reviewPairedImage(File folder,String route,String address,int index,String activeName,String activePath) throws Exception {
+    if (!route.equals(reviewRouteName(activeName)) || activePath.length()==0 || !folder.equals(new File(activePath).getCanonicalFile())) {
+        if(index>0) throw new Exception("Ticket index requires the active route's verified ticket_files/ticket_addrs pair");
+        return null;
+    }
+    String wanted=reviewTicketKey(address);
+    if (index>0) {
+        String pairedAddress=reviewPairValue("ticket_addrs",index);
+        String pairedFile=reviewPairValue("ticket_files",index);
+        if(pairedAddress.length()==0 || !wanted.equals(reviewTicketKey(pairedAddress)) || pairedFile.length()==0) throw new Exception("Ticket index does not match the current address/file pair");
+        return reviewCheckedImage(new File(pairedFile),folder);
+    }
+    File match=null;
+    int matches=0;
+    for(int i=1;i<=2000;i++) {
+        String pairedAddress=reviewPairValue("ticket_addrs",i);
+        String pairedFile=reviewPairValue("ticket_files",i);
+        if(pairedAddress.length()==0 && pairedFile.length()==0) break;
+        if(pairedAddress.length()==0 || pairedFile.length()==0) throw new Exception("Incomplete current ticket address/file pairing");
+        if(wanted.equals(reviewTicketKey(pairedAddress))) { matches++; match=new File(pairedFile); }
+    }
+    if(matches>1) throw new Exception("Multiple current tickets share this address; provide the original ticket index");
+    if(matches==1) return reviewCheckedImage(match,folder);
+    return null;
+}
+
+/* Saved routes: match the complete filename address suffix. Reject duplicated number prefixes. */
+File reviewNamedImage(File folder,String address) throws Exception {
+    String wanted=reviewTicketKey(address);
+    if(wanted.length()==0) throw new Exception("Empty ticket match key");
+    File[] files=folder.listFiles();
+    if(files==null) throw new Exception("Cannot read route picture folder");
+    File match=null;
+    String prefix="";
+    int matches=0;
+    for(int i=0;i<files.length;i++) {
+        File f=files[i];
+        if(!f.isFile() || !reviewImage(f)) continue;
+        String name=f.getName();
+        int underscore=name.indexOf('_');
+        if(underscore<1 || !name.substring(0,underscore).matches("[0-9]+")) continue;
+        String suffix=name.substring(underscore+1,name.lastIndexOf('.'));
+        if(wanted.equals(reviewTicketKey(suffix))) { matches++; match=f; prefix=name.substring(0,underscore); }
+    }
+    if(matches>1) throw new Exception("Multiple ticket filenames match this address; use the original active ticket index");
+    if(matches==0) return null;
+    int numbered=0;
+    int number=Integer.parseInt(prefix);
+    for(int i=0;i<files.length;i++) {
+        if(!files[i].isFile() || !reviewImage(files[i])) continue;
+        String name=files[i].getName();
+        int underscore=name.indexOf('_');
+        String before=name.substring(0,underscore>0?underscore:name.lastIndexOf('.'));
+        if(before.matches("[0-9]+")) {
+            try { if(Integer.parseInt(before)==number) numbered++; } catch(Exception ignored) {}
+        }
+    }
+    if(numbered!=1) throw new Exception("Duplicate ticket number in selected route folder");
+    return reviewCheckedImage(match,folder);
+}
+
+
+String runManualReview() {
+String manager = "net.osmand.osmandapidemo";
+String picker = "com.routeviewer.maplibre";
+String id = UUID.randomUUID().toString();
+String address = "";
+String route = "";
+String filename = "";
+String matchMethod = "";
+String status = "error";
+String reason = "";
+Uri ticket = null;
+File temporaryTicket = null;
+boolean managerGrant = false;
+boolean pickerGrant = false;
+JSONObject output = new JSONObject();
+tasker.setVariable("manual_review_status", "pending");
+tasker.setVariable("manual_review_request_id", id);
+tasker.setVariable("manual_review_lat", "");
+tasker.setVariable("manual_review_lon", "");
+tasker.setVariable("manual_review_result", "");
+tasker.setVariable("manual_review_ticket_path", "");
+try {
+    String raw = tasker.getVariable("manual_review_json");
+    if (raw == null || raw.trim().length() == 0 || raw.equals("%" + "manual_review_json")) throw new Exception("Missing review JSON");
+    JSONObject row = new JSONObject(raw);
+    address = row.getString("address");
+    if (address.trim().length() == 0 || address.length() > 1000 || raw.length() > 180000) throw new Exception("Invalid review request");
+    JSONArray points = row.getJSONArray("points");
+    if (points.length() > 100) throw new Exception("Too many provider points");
+    String activeName=reviewVar("Current_list_name");
+    String activePath=reviewVar("Current_folder_path");
+    route=reviewVar("manual_review_route_name");
+    if(route.length()==0) route=activeName;
+    route=reviewRouteName(route);
+    File folder=reviewRouteFolder(route,reviewVar("manual_review_ticket_root"),activeName,activePath);
+    String indexText=reviewVar("manual_review_ticket_index");
+    int index=0;
+    if(indexText.length()>0) {
+        if(!indexText.matches("[0-9]{1,4}")) throw new Exception("Invalid original ticket index");
+        index=Integer.parseInt(indexText);
+        if(index<1 || index>2000) throw new Exception("Invalid original ticket index");
+    }
+    File f=null;
+    if(index>0) {
+        f=reviewPairedImage(folder,route,address,index,activeName,activePath);
+        matchMethod="verified_pair_index";
+    } else {
+        f=reviewNamedImage(folder,address);
+        if(f!=null) matchMethod="unique_filename_address";
+        else {
+            f=reviewPairedImage(folder,route,address,0,activeName,activePath);
+            if(f!=null) matchMethod="unique_active_pair";
+        }
+    }
+    if(f==null) throw new Exception("No unique ticket for this address in the selected route; use an address-suffixed photo or the active verified ticket pair");
+    filename=f.getName();
+    tasker.setVariable("manual_review_ticket_path",f.getAbsolutePath());
+    /* Use the confirmed Tasker FileProvider method. Never send a file:// URI. */
+    try {
+        ticket=FileProvider.getUriForFile(context,context.getPackageName()+".fileprovider",f);
+    } catch (IllegalArgumentException originalNotShareable) {
+        /* Removable-card paths may be outside Tasker's FileProvider roots. Share an exact temporary copy instead. */
+        File shareDir=context.getExternalFilesDir(null);
+        if(shareDir==null || !shareDir.isDirectory()) throw new Exception("Original ticket cannot be shared from this storage volume");
+        temporaryTicket=File.createTempFile("manual_review_",filename.substring(filename.lastIndexOf('.')),shareDir);
+        java.io.FileInputStream input=null;
+        java.io.FileOutputStream target=null;
+        try {
+            input=new java.io.FileInputStream(f);
+            target=new java.io.FileOutputStream(temporaryTicket);
+            byte[] buffer=new byte[16384];
+            int size;
+            while((size=input.read(buffer))!=-1) target.write(buffer,0,size);
+        } finally {
+            try { if(target!=null) target.close(); } finally { if(input!=null) input.close(); }
+        }
+        ticket=FileProvider.getUriForFile(context,context.getPackageName()+".fileprovider",temporaryTicket);
+    }
+    context.grantUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    managerGrant = true;
+    try {
+        context.grantUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pickerGrant = true;
+    } catch (Exception ignored) { /* OsmAnd can still be used if picker isn't installed. */ }
+    Intent request = new Intent("net.osmand.osmandapidemo.MANUAL_ADDRESS_REVIEW");
+    request.setClassName(manager, "main.java.net.osmand.osmandapidemo.ProductionReviewActivity");
+    request.putExtra("request_id", id);
+    request.putExtra("review_json", row.toString());
+    request.setData(ticket);
+    request.setClipData(ClipData.newRawUri("Original ticket", ticket));
+    request.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    /* Do not add NEW_TASK: we need a result from this dedicated Activity. */
+    Intent answer = tasker.getWithActivityForResult(request).timeout(330L, TimeUnit.SECONDS).blockingGet();
+    if (answer == null) throw new Exception("No review result");
+    if (!id.equals(answer.getStringExtra("request_id"))) throw new Exception("Mismatched review request ID");
+    String returnedStatus = answer.getStringExtra("status");
+    if ("approved".equals(returnedStatus)) {
+        if (!address.equals(answer.getStringExtra("address"))) throw new Exception("Mismatched original ticket address");
+        double lat = answer.getDoubleExtra("lat", Double.NaN);
+        double lon = answer.getDoubleExtra("lon", Double.NaN);
+        if (Double.isNaN(lat) || Double.isInfinite(lat) || Double.isNaN(lon) || Double.isInfinite(lon) || lat < 41.0 || lat > 44.0 || lon < -74.0 || lon > -69.0) throw new Exception("Invalid approved coordinates");
+        String source = answer.getStringExtra("source_label");
+        if (source == null || source.trim().length() == 0) throw new Exception("Missing selected source");
+        output.put("lat", lat);
+        output.put("lon", lon);
+        output.put("source_label", source);
+        output.put("approval_mode", "manual");
+        status = "approved";
+    } else if ("cancelled".equals(returnedStatus) || "timeout".equals(returnedStatus) || "error".equals(returnedStatus)) {
+        status = returnedStatus;
+        reason = answer.getStringExtra("reason");
+    } else throw new Exception("Unknown review decision");
+} catch (Exception e) {
+    status = "error";
+    reason = e.getMessage() == null ? e.toString() : e.getMessage();
+} finally {
+    if (ticket != null) {
+        try { if (managerGrant) context.revokeUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+        try { if (pickerGrant) context.revokeUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+    }
+    if(temporaryTicket!=null) { try { temporaryTicket.delete(); } catch(Exception ignored) {} }
+}
+if (!"approved".equals(status)) {
+    output.remove("lat"); output.remove("lon"); output.remove("source_label"); output.remove("approval_mode");
+} else {
+    tasker.setVariable("manual_review_lat", Double.toString(output.getDouble("lat")));
+    tasker.setVariable("manual_review_lon", Double.toString(output.getDouble("lon")));
+}
+output.put("request_id", id);
+output.put("address", address);
+output.put("route_name",route);
+output.put("ticket_filename",filename);
+output.put("ticket_match",matchMethod);
+output.put("status", status);
+output.put("reason", reason == null ? "" : reason);
+tasker.setVariable("manual_review_result", output.toString());
+/* Set approved last, only after the validated JSON and both coordinates exist. */
+tasker.setVariable("manual_review_status", status);
+return output.toString();
+
+}
+
+/* This path and marker are intentionally not configurable. */
+void requireFixture(SQLiteDatabase db) throws Exception {
+    Cursor c=null;
+    try {
+        c=db.rawQuery("SELECT fixture_version FROM manual_integration_fixture WHERE purpose=?",new String[]{"OFFICE_MANUAL_REVIEW_TEST_ONLY"});
+        if(!c.moveToFirst() || c.getInt(0)!=1 || c.moveToNext()) throw new Exception("Missing test-only fixture marker");
+    } finally { if(c!=null)c.close(); }
+}
+boolean localXY(double x,double y) {
+    return !Double.isNaN(x)&&!Double.isInfinite(x)&&!Double.isNaN(y)&&!Double.isInfinite(y)&&x>=41.0&&x<=43.0&&y>=-74.0&&y<=-69.0;
+}
+boolean validXY(JSONArray xy) {
+    return xy!=null&&xy.length()==2&&localXY(xy.optDouble(0,Double.NaN),xy.optDouble(1,Double.NaN));
+}
+String legacyRow(String a,JSONArray xy,boolean accepted) {
+    if(!accepted||!validXY(xy)) return a+"¥¥false";
+    return a+"¥"+Double.toString(xy.getDouble(0))+","+Double.toString(xy.getDouble(1))+"¥true";
+}
+/* Marker labels contain provider evidence, never inferred addresses or fake points. */
+void addPoint(JSONArray points,String label,String color,JSONArray xy) {
+    if(!validXY(xy)||points.length()>=80)return;
+    JSONObject point=new JSONObject().put("label",label).put("color",color).put("lat",xy.getDouble(0)).put("lon",xy.getDouble(1));
+    points.put(point);
+}
+JSONObject makeReview(String a,JSONObject result,JSONObject evidence,SQLiteDatabase db) {
+    JSONArray pts=new JSONArray();
+    JSONObject g=evidence.optJSONObject("google");
+    if(g!=null) {
+        String label="Google candidate";
+        String fmt=(g.optString("street_address")+" "+g.optString("town")).trim();
+        if(fmt.length()>0)label+=": "+fmt;
+        if(Boolean.TRUE.equals(g.opt("partial_match")))label+=" (partial)";
+        addPoint(pts,label.length()>500?label.substring(0,500):label,"#4285F4",g.optJSONArray("coords"));
+    }
+    /* Include actual matching MassGIS records, including disagreeing matches. */
+    String[] n=norm(a); List rs=(List)mg.get(n[1]); 
+    if(rs!=null)for(int i=0;i<rs.size()&&pts.length()<80;i++) {
+        JSONObject r=(JSONObject)rs.get(i);
+        double x=r.optDouble("lat",Double.NaN),y=r.optDouble("lon",Double.NaN);
+        if(localXY(x,y))addPoint(pts,"MassGIS "+r.optString("type")+" #"+r.optInt("id"),"#F29B38",new JSONArray().put(x).put(y));
+    }
+    JSONArray ids=result.optJSONArray("candidate_ids");
+    if(ids!=null)for(int i=0;i<ids.length()&&pts.length()<80;i++) {
+        Cursor q=null;
+        try {
+            q=db.rawQuery("SELECT point_type,lat,lon FROM massgis WHERE id=?",new String[]{String.valueOf(ids.getLong(i))});
+            if(q.moveToFirst()&&!q.isNull(1)&&!q.isNull(2)&&localXY(q.getDouble(1),q.getDouble(2)))
+                addPoint(pts,"MassGIS "+q.getString(0)+" #"+ids.getLong(i),"#F29B38",new JSONArray().put(q.getDouble(1)).put(q.getDouble(2)));
+        } finally {if(q!=null)q.close();}
+    }
+    Set h=(Set)keys.get(n[0]);
+    if(h!=null) {
+        Iterator it=h.iterator();
+        while(it.hasNext()&&pts.length()<80) {
+            Object id=it.next(); JSONArray xy=(JSONArray)locs.get(id);
+            addPoint(pts,"Existing known-good #"+id,"#8E44AD",xy);
+        }
+    }
+    if("manual_override_candidate".equals(result.optString("status"))) {
+        JSONArray arr=result.optJSONArray("coords");
+        if(arr!=null&&arr.length()==1)addPoint(pts,"Existing manual rule candidate","#8E44AD",arr.optJSONArray(0));
+    }
+    String why=result.optString("reason",result.optString("status"));
+    return new JSONObject().put("address",a).put("reason",why).put("points",pts).put("provider_evidence",evidence);
+}
+/* A coordinate approval is not an authorization to merge addresses or change a shared location.
+   This first pilot only inserts ordinary, unambiguous NEW geographic identities. */
+void requireManualIdentity(String a,JSONObject result) throws Exception {
+    String[] n=norm(a);
+    if(n[0].length()==0||n[2].length()>0||!n[0].equals(n[1]))throw new Exception("Delivery identity needs separate confirmation");
+    if(n[1].matches("^\\d+\\s*(?:&|-|\\d+/)\\s*\\d+.*"))throw new Exception("Compound address requires identity review");
+    if(park(a).length()>0||n[0].matches(".*(?:leisure woods|pioneer place|lori circle|\\b519 east river street\\b|\\b739 daniel shays highway\\b|\\b113 new athol road\\b|ronny court|carol circle|earl drive|jeri drive|joanne drive|millers river drive|robert drive|106 patricia lane).*"))throw new Exception("Park or unit identity requires separate confirmation");
+    if("known_good".equals(result.optString("status"))||"account/address conflict".equals(result.optString("reason"))||"manual_override_candidate".equals(result.optString("status")))throw new Exception("Existing identity or manual rule must not be overwritten");
+    if(a.indexOf('¥')>=0||a.indexOf('•')>=0||a.indexOf('\n')>=0||a.indexOf('\r')>=0)throw new Exception("Invalid original ticket address");
+}
+long saveManualNew(SQLiteDatabase db,String a,JSONObject result,JSONObject evidence,JSONObject decision,String route) throws Exception {
+    requireManualIdentity(a,result);
+    String expected=reviewVar("manual_review_request_id");
+    if(expected.length()==0||!expected.equals(decision.optString("request_id"))||
+       !"approved".equals(decision.optString("status"))||!"manual".equals(decision.optString("approval_mode"))||
+       !a.equals(decision.optString("address"))||!route.equals(decision.optString("route_name"))||
+       !reviewVar("manual_review_status").equals("approved")||
+       decision.optString("ticket_filename").length()==0||decision.optString("source_label").length()==0)
+        throw new Exception("Invalid correlated manual approval");
+    String match=decision.optString("ticket_match");
+    if(!("verified_pair_index".equals(match)||"unique_filename_address".equals(match)||"unique_active_pair".equals(match)))throw new Exception("Missing verified ticket pairing");
+    double x=decision.optDouble("lat",Double.NaN),y=decision.optDouble("lon",Double.NaN);
+    if(!localXY(x,y))throw new Exception("Approved coordinates outside safe database bounds");
+    String key=norm(a)[0];
+    db.beginTransaction();
+    Cursor c=null;
+    try {
+        requireFixture(db);
+        /* Re-read within this write transaction, not just the earlier lookup cache. */
+        c=db.rawQuery("SELECT address FROM locations UNION ALL SELECT alias FROM aliases UNION ALL SELECT original_address FROM delivery_details WHERE original_address IS NOT NULL",null);
+        while(c.moveToNext()) {
+            String existing=c.getString(0);
+            if(existing!=null&&key.equals(norm(existing)[0]))throw new Exception("Existing identity; no changes made");
+        }
+        c.close();c=null;
+        /* Match also the normalized key stored by the database. */
+        c=db.rawQuery("SELECT id FROM locations WHERE lookup_key=?",new String[]{key});
+        if(c.moveToFirst())throw new Exception("Existing lookup key; no changes made");
+        c.close();c=null;
+        db.execSQL("CREATE TABLE IF NOT EXISTS production_verification_evidence(location_id INTEGER PRIMARY KEY REFERENCES locations(id), evidence_json TEXT NOT NULL)");
+        android.content.ContentValues v=new android.content.ContentValues();
+        v.put("address",a);v.put("lookup_key",key);v.put("lat",Double.valueOf(x));v.put("lon",Double.valueOf(y));
+        v.put("verified_by","Manual");
+        v.put("verified_date",new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(new Date()));
+        long id=db.insertOrThrow("locations",null,v);
+        db.execSQL("INSERT INTO delivery_details(location_id,original_address,detail) VALUES(?,?,?)",new Object[]{Long.valueOf(id),a,""});
+        /* Candidate evidence is retained, but manual selection does not assert a MassGIS link. */
+        db.execSQL("INSERT INTO production_verification_evidence(location_id,evidence_json) VALUES(?,?)",new Object[]{Long.valueOf(id),evidence.toString()});
+        db.setTransactionSuccessful();
+        return id;
+    } finally {if(c!=null)c.close();db.endTransaction();}
+}
+void recordNew(String a,int id,JSONArray coords) {
+    Integer k=Integer.valueOf(id);
+    addKey(a,id);locs.put(k,coords);addSet(parkKnown,"text:"+cleanPark(a),k);
+    String p=park(a);if(p.length()>0)addSet(parkKnown,p,k);
+}
+
+void loadIntegrationDb(SQLiteDatabase db) {
+ Cursor c=null;
+ try {
+ c=db.rawQuery("select community,municipality from community_mapping",null);while(c.moveToNext()){String k=c.getString(0);List l=(List)mapping.get(k);if(l==null){l=new ArrayList();mapping.put(k,l);towns.add(k);}l.add(c.getString(1));}c.close();c=null;
+ c=db.rawQuery("select distinct lower(town) from massgis",null);while(c.moveToNext()){String t=c.getString(0);if(t!=null&&!towns.contains(t))towns.add(t);}c.close();c=null;
+ for(int i=0;i<towns.size();i++)for(int j=i+1;j<towns.size();j++)if(((String)towns.get(j)).length()>((String)towns.get(i)).length()){Object t=towns.get(i);towns.set(i,towns.get(j));towns.set(j,t);}
+ c=db.rawQuery("select address,id from locations union all select alias,location_id from aliases",null);while(c.moveToNext())addKey(c.getString(0),c.getInt(1));c.close();c=null;
+ c=db.rawQuery("select m.id,m.lat,m.lon,m.point_type,n.normalized_key from massgis m join massgis_normalized n on n.massgis_id=m.id order by m.id",null);while(c.moveToNext()){String k=apos(c.getString(4));List l=(List)mg.get(k);if(l==null){l=new ArrayList();mg.put(k,l);}JSONObject r=new JSONObject();r.put("id",c.getInt(0));if(!c.isNull(1))r.put("lat",c.getDouble(1));if(!c.isNull(2))r.put("lon",c.getDouble(2));r.put("type",c.getString(3));l.add(r);}c.close();c=null;
+ c=db.rawQuery("select id,lat,lon from locations",null);while(c.moveToNext())locs.put(Integer.valueOf(c.getInt(0)),new JSONArray().put(c.getDouble(1)).put(c.getDouble(2)));c.close();c=null;
+ c=db.rawQuery("select address,id from locations union all select alias,location_id from aliases",null);while(c.moveToNext()){String a=c.getString(0);Integer id=Integer.valueOf(c.getInt(1));addSet(parkKnown,"text:"+cleanPark(a),id);String p=park(a);if(p.length()>0)addSet(parkKnown,p,id);}c.close();c=null;
+ c=db.rawQuery("select location_id,account_id from delivery_details where account_id is not null and trim(account_id)<>''",null);while(c.moveToNext())addSet(accounts,c.getString(1).trim(),Integer.valueOf(c.getInt(0)));c.close();c=null;
+ c=db.rawQuery("select pattern,replacement,lat,lon from recognition_rules where status='manual_candidate' and lat is not null and lon is not null",null);while(c.moveToNext()){String p=park(c.getString(0).replace('*',' ').replace(',',' '));if(p.length()==0)p=park(c.getString(1));if(p.length()>0)addSet(manual,p,new JSONArray().put(c.getDouble(2)).put(c.getDouble(3)).toString());}c.close();c=null;
+
+
+ } finally { if(c!=null)c.close(); }
+}
+
+/* Do not start the production task downstream until all tests are accepted. */
+tasker.setVariable("manual_integration_ready","false");
+tasker.setVariable("manual_integration_summary","Not completed");
+tasker.setVariable("production_output","");
+tasker.setVariable("manual_review_result","");
+tasker.setVariable("manual_review_lat","");
+tasker.setVariable("manual_review_lon","");
+tasker.setVariable("manual_review_status","");
+String mode=reviewVar("manual_integration_mode");
+if(mode.length()==0)mode="saved_route_test";
+String input=reviewVar("address");
+String route=reviewRouteName(reviewVar("manual_review_route_name"));
+if(route.length()==0)route=reviewRouteName(reviewVar("Current_list_name"));
+String apiKey=reviewVar("key");
+StringBuilder output=new StringBuilder();
+SQLiteDatabase db=null;
+BufferedWriter audit=null;
+String batchError="";
+int accepted=0,unresolved=0,manualSaved=0,automaticSaved=0,known=0;
+try {
+    if(!("saved_route_test".equals(mode)||"initial_save_test".equals(mode)))throw new Exception("Invalid test mode");
+    if(input.length()==0||route.length()==0)throw new Exception("Set address and the exact route name");
+    String[] addresses=input.split("\\r?\\n",-1);
+    if(addresses.length>2000||("saved_route_test".equals(mode)&&addresses.length!=1))throw new Exception("Saved-route test requires exactly one address");
+    for(int i=0;i<addresses.length;i++)if(addresses[i].trim().length()==0||addresses[i].contains("¥"))throw new Exception("Empty or malformed address row");
+    /* In Initial_Save mode verify the full post-photo-review pairing before any write. */
+    if("initial_save_test".equals(mode)) {
+        String active=reviewVar("Current_list_name"),path=reviewVar("Current_folder_path");
+        File folder=reviewRouteFolder(route,"",active,path);
+        for(int i=0;i<addresses.length;i++)reviewPairedImage(folder,route,addresses[i].trim(),i+1,active,path);
+        if(reviewPairValue("ticket_files",addresses.length+1).length()>0)throw new Exception("Ticket and address counts differ");
+    }
+    File dbFile=new File(base+"Oil_Route_Manual_Integration_Test.sqlite");
+    if(!dbFile.isFile()||!dbFile.getCanonicalFile().equals(dbFile.getAbsoluteFile()))throw new Exception("Missing or invalid dedicated test database");
+    db=SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(),null,SQLiteDatabase.OPEN_READWRITE|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+    if(db.isReadOnly())throw new Exception("Test database read-only");
+    requireFixture(db);db.execSQL("PRAGMA foreign_keys=ON");
+    loadIntegrationDb(db);
+    String log=base+"Manual_Integration_Test_"+System.currentTimeMillis()+".jsonl";
+    audit=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(log),"UTF-8"));
+    tasker.setVariable("production_output",log);
+    tasker.setVariable("manual_review_route_name",route);
+    for(int i=0;i<addresses.length;i++) {
+        String a=addresses[i].trim();
+        JSONObject evidence=new JSONObject().put("address",a).put("index",i+1).put("route_name",route).put("test_only",true);
+        boolean valid=false;JSONArray xy=null;
+        try {
+            JSONObject item=new JSONObject().put("address",a);
+            JSONObject result=verify(item,db);String status=result.optString("status");
+            /* Existing, already verified coordinates from the route editor can pass through without a write. */
+            int bullet=a.indexOf('•');
+            if(bullet>=0&&"initial_save_test".equals(mode)) {
+                String[] coord=a.substring(bullet+1).trim().split(",");
+                if(coord.length!=2)throw new Exception("Invalid existing bullet coordinates");
+                double x=Double.parseDouble(coord[0].trim()),y=Double.parseDouble(coord[1].trim());
+                if(!localXY(x,y))throw new Exception("Existing bullet coordinates outside safe bounds");
+                xy=new JSONArray().put(x).put(y);valid=true;
+                evidence.put("status","existing_route_coordinates_no_write");
+            } else {
+                /* Reuse the tested Google/MassGIS preflight with a single paid call only when needed. */
+                if(!status.equals("known_good")&&park(a).length()==0&&!"park lookup deferred".equals(result.optString("reason"))&&!"account/address conflict".equals(result.optString("reason"))) {
+                    if(apiKey.length()>0) {
+                        JSONObject g=liveGoogle(norm(a)[1]+", MA",apiKey,evidence);
+                        if(g!=null){item.put("google",g);result=verify(item,db);}
+                        else {result.put("status","review");result.put("reason","Google unavailable or ambiguous");}
+                    } else if("needs_google".equals(status)||"review".equals(status)) {
+                        result.put("status","review");result.put("reason","Google unavailable; manual review");
+                    }
+                }
+                status=result.optString("status");evidence.put("actual",result);
+                boolean force="saved_route_test".equals(mode)&&!"known_good".equals(status);
+                if("known_good".equals(status)) {
+                    xy=result.optJSONArray("coords");if(!validXY(xy))throw new Exception("Invalid known-good coordinates");
+                    valid=true;known++;evidence.put("status","known_good_no_write");
+                } else if(!force&&("eligible_dual_source".equals(status)||"eligible_massgis".equals(status))&&!result.optBoolean("delivery_identity_confirmation_required",false)) {
+                    xy=result.optJSONArray("coords");if(!validXY(xy))throw new Exception("Invalid automatic coordinates");
+                    long id=saveNew(db,a,result,evidence);recordNew(a,(int)id,xy);
+                    evidence.put("saved_id",id);evidence.put("status","automatic_saved_test");valid=true;automaticSaved++;
+                } else {
+                    JSONObject request=makeReview(a,result,evidence,db);
+                    tasker.setVariable("manual_review_json",request.toString(),true);
+                    tasker.setVariable("manual_review_ticket_index","initial_save_test".equals(mode)?String.valueOf(i+1):"");
+                    JSONObject decision=new JSONObject(runManualReview());
+                    evidence.put("manual_decision",decision);evidence.put("status",decision.optString("status"));
+                    if("approved".equals(decision.optString("status"))) {
+                        long id=saveManualNew(db,a,result,evidence,decision,route);
+                        xy=new JSONArray().put(decision.getDouble("lat")).put(decision.getDouble("lon"));
+                        recordNew(a,(int)id,xy);evidence.put("saved_id",id);
+                        evidence.put("status","manual_saved_test");valid=true;manualSaved++;
+                    }
+                }
+            }
+        } catch(Exception ex) {
+            valid=false;xy=null;evidence.put("status","unresolved");evidence.put("error",ex.getMessage()==null?ex.toString():ex.getMessage());
+        }
+        if(valid)accepted++;else unresolved++;
+        evidence.put("route_row",legacyRow(a,xy,valid));
+        audit.write(evidence.toString());audit.newLine();audit.flush();
+        if(i>0)output.append("\n");output.append(legacyRow(a,xy,valid));
+    }
+} catch(Exception ex) {
+    batchError=ex.getMessage()==null?ex.toString():ex.getMessage();
+    tasker.log("Manual integration test: "+batchError);
+} finally {
+    if(audit!=null)try{audit.close();}catch(Exception ignored){}
+    if(db!=null)try{db.close();}catch(Exception ignored){}
+}
+String summary="TEST ONLY | accepted: "+accepted+" | unresolved: "+unresolved+" | known: "+known+" | automatic inserts: "+automaticSaved+" | manual inserts: "+manualSaved;
+if(batchError.length()>0)summary+=" | ERROR: "+batchError;
+/* This flag is only a test result; it is never permission to publish a route. */
+tasker.setVariable("manual_integration_summary",summary);
+tasker.setVariable("manual_integration_ready",batchError.length()==0&&unresolved==0&&accepted>0?"true":"false");
+return output.toString();
