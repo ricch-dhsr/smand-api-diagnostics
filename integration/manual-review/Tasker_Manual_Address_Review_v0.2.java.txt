@@ -1,0 +1,299 @@
+import android.content.Intent;
+import android.content.ClipData;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
+import org.json.JSONArray;
+
+/* v0.2 experimental, office only. Resolve original ticket by exact route name and address. */
+/* Inputs: manual_review_json, manual_review_route_name; optional manual_review_ticket_root and manual_review_ticket_index. */
+/* Read local/global variables without allowing Tasker placeholders to become input. */
+String reviewVar(String name) {
+    String value = tasker.getVariable(name);
+    if (value == null || value.equals("%" + name)) return "";
+    return value.trim();
+}
+
+/* Reuse the confirmed Picture Reorder v0.2.3 address key; no fuzzy matches. */
+String reviewTicketKey(String value) {
+    int separator = value.indexOf(0x2022);
+    if (separator >= 0) value = value.substring(0, separator);
+    String v = value.toLowerCase(java.util.Locale.US).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    v = v.replaceFirst(" (?:ma|massachusetts)(?: \\d{5}(?: \\d{4})?)?$", "").replaceFirst(" \\d{5}(?: \\d{4})?$", "");
+    String[] shortWords = {"st","rd","ave","ln","dr","ct","hwy","pl","ter","blvd"};
+    String[] longWords = {"street","road","avenue","lane","drive","court","highway","place","terrace","boulevard"};
+    for (int i=0; i<shortWords.length; i++) v=v.replaceAll("\\b"+shortWords[i]+"\\b",longWords[i]);
+    return v.trim();
+}
+
+String reviewRouteName(String value) {
+    if (value.toLowerCase(java.util.Locale.US).endsWith(".json")) value=value.substring(0,value.length()-5);
+    return value;
+}
+
+void reviewAddFolder(java.util.List folders, File candidate) {
+    if (candidate == null || !candidate.isDirectory()) return;
+    try {
+        File canonical = candidate.getCanonicalFile();
+        if (!folders.contains(canonical)) folders.add(canonical);
+    } catch (Exception ignored) {}
+}
+
+/* Prefer the actual active route folder; otherwise find the exact named folder. */
+File reviewRouteFolder(String route, String root, String activeName, String activePath) throws Exception {
+    if (route.length()==0 || route.equals(".") || route.equals("..") || route.contains("/") || route.contains("\\")) throw new Exception("Missing or invalid route name");
+    if (root.length()>0) {
+        File base=new File(root);
+        if (!base.isAbsolute()) throw new Exception("Ticket root must be an absolute folder path");
+        File dir=new File(base,route);
+        if (!dir.isDirectory()) throw new Exception("Route folder not found under configured ticket root: "+route);
+        if (!base.getCanonicalFile().equals(dir.getCanonicalFile().getParentFile())) throw new Exception("Route folder outside configured root");
+        return dir.getCanonicalFile();
+    }
+    if (route.equals(reviewRouteName(activeName)) && activePath.length()>0) {
+        File dir=new File(activePath);
+        if (dir.isAbsolute() && route.equals(dir.getName()) && dir.isDirectory()) return dir.getCanonicalFile();
+    }
+    java.util.List folders=new java.util.ArrayList();
+    reviewAddFolder(folders,new File("/storage/emulated/0/A Pic Folders/All pics",route));
+    reviewAddFolder(folders,new File("/storage/emulated/0/OO Pics",route));
+    /* Use the mounted volume names instead of hardcoding the office SD-card ID. */
+    File[] volumes=new File("/storage").listFiles();
+    if (volumes!=null) for(int i=0;i<volumes.length;i++) {
+        String name=volumes[i].getName();
+        if (name.equals("emulated") || name.equals("self")) continue;
+        reviewAddFolder(folders,new File(volumes[i],"OO Pics/"+route));
+    }
+    if (folders.size()==0) throw new Exception("Route folder not found: "+route+" (check route name or set manual_review_ticket_root)");
+    if (folders.size()!=1) throw new Exception("Duplicate route folders; set manual_review_ticket_root to the intended picture root");
+    return (File) folders.get(0);
+}
+
+boolean reviewImage(File f) {
+    String name=f.getName().toLowerCase(java.util.Locale.US);
+    return name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp");
+}
+
+File reviewCheckedImage(File f,File folder) throws Exception {
+    if (f==null || !f.isAbsolute() || !reviewImage(f)) throw new Exception("Invalid ticket image path");
+    File canonical=f.getCanonicalFile();
+    if (!folder.equals(canonical.getParentFile())) throw new Exception("Ticket image is outside the selected route folder");
+    if (!canonical.isFile() || !canonical.canRead()) throw new Exception("Original ticket missing or unreadable");
+    return canonical;
+}
+
+/* Initial_Save's verified pair: ticket_addrs may be a line-separated string or array. */
+String reviewPairValue(String base,int index) {
+    String first=reviewVar(base+"1");
+    if (first.length()>0) return reviewVar(base+index);
+    String value=tasker.getVariable(base);
+    if (value==null || value.equals("%"+base)) return "";
+    String[] lines=value.split("\\r?\\n",-1);
+    if(index<1 || index>lines.length) return "";
+    return lines[index-1].trim();
+}
+
+/* Only use a live pair if it belongs to this exact active folder and route. */
+File reviewPairedImage(File folder,String route,String address,int index,String activeName,String activePath) throws Exception {
+    if (!route.equals(reviewRouteName(activeName)) || activePath.length()==0 || !folder.equals(new File(activePath).getCanonicalFile())) {
+        if(index>0) throw new Exception("Ticket index requires the active route's verified ticket_files/ticket_addrs pair");
+        return null;
+    }
+    String wanted=reviewTicketKey(address);
+    if (index>0) {
+        String pairedAddress=reviewPairValue("ticket_addrs",index);
+        String pairedFile=reviewPairValue("ticket_files",index);
+        if(pairedAddress.length()==0 || !wanted.equals(reviewTicketKey(pairedAddress)) || pairedFile.length()==0) throw new Exception("Ticket index does not match the current address/file pair");
+        return reviewCheckedImage(new File(pairedFile),folder);
+    }
+    File match=null;
+    int matches=0;
+    for(int i=1;i<=2000;i++) {
+        String pairedAddress=reviewPairValue("ticket_addrs",i);
+        String pairedFile=reviewPairValue("ticket_files",i);
+        if(pairedAddress.length()==0 && pairedFile.length()==0) break;
+        if(pairedAddress.length()==0 || pairedFile.length()==0) throw new Exception("Incomplete current ticket address/file pairing");
+        if(wanted.equals(reviewTicketKey(pairedAddress))) { matches++; match=new File(pairedFile); }
+    }
+    if(matches>1) throw new Exception("Multiple current tickets share this address; provide the original ticket index");
+    if(matches==1) return reviewCheckedImage(match,folder);
+    return null;
+}
+
+/* Saved routes: match the complete filename address suffix. Reject duplicated number prefixes. */
+File reviewNamedImage(File folder,String address) throws Exception {
+    String wanted=reviewTicketKey(address);
+    if(wanted.length()==0) throw new Exception("Empty ticket match key");
+    File[] files=folder.listFiles();
+    if(files==null) throw new Exception("Cannot read route picture folder");
+    File match=null;
+    String prefix="";
+    int matches=0;
+    for(int i=0;i<files.length;i++) {
+        File f=files[i];
+        if(!f.isFile() || !reviewImage(f)) continue;
+        String name=f.getName();
+        int underscore=name.indexOf('_');
+        if(underscore<1 || !name.substring(0,underscore).matches("[0-9]+")) continue;
+        String suffix=name.substring(underscore+1,name.lastIndexOf('.'));
+        if(wanted.equals(reviewTicketKey(suffix))) { matches++; match=f; prefix=name.substring(0,underscore); }
+    }
+    if(matches>1) throw new Exception("Multiple ticket filenames match this address; use the original active ticket index");
+    if(matches==0) return null;
+    int numbered=0;
+    int number=Integer.parseInt(prefix);
+    for(int i=0;i<files.length;i++) {
+        if(!files[i].isFile() || !reviewImage(files[i])) continue;
+        String name=files[i].getName();
+        int underscore=name.indexOf('_');
+        String before=name.substring(0,underscore>0?underscore:name.lastIndexOf('.'));
+        if(before.matches("[0-9]+")) {
+            try { if(Integer.parseInt(before)==number) numbered++; } catch(Exception ignored) {}
+        }
+    }
+    if(numbered!=1) throw new Exception("Duplicate ticket number in selected route folder");
+    return reviewCheckedImage(match,folder);
+}
+
+/* Output is a correlated decision only; this action NEVER writes any database. */
+String manager = "net.osmand.osmandapidemo";
+String picker = "com.routeviewer.maplibre";
+String id = UUID.randomUUID().toString();
+String address = "";
+String route = "";
+String filename = "";
+String matchMethod = "";
+String status = "error";
+String reason = "";
+Uri ticket = null;
+File temporaryTicket = null;
+boolean managerGrant = false;
+boolean pickerGrant = false;
+JSONObject output = new JSONObject();
+tasker.setVariable("manual_review_status", "pending");
+tasker.setVariable("manual_review_request_id", id);
+tasker.setVariable("manual_review_lat", "");
+tasker.setVariable("manual_review_lon", "");
+tasker.setVariable("manual_review_result", "");
+tasker.setVariable("manual_review_ticket_path", "");
+try {
+    String raw = tasker.getVariable("manual_review_json");
+    if (raw == null || raw.trim().length() == 0 || raw.equals("%" + "manual_review_json")) throw new Exception("Missing review JSON");
+    JSONObject row = new JSONObject(raw);
+    address = row.getString("address");
+    if (address.trim().length() == 0 || address.length() > 1000 || raw.length() > 180000) throw new Exception("Invalid review request");
+    JSONArray points = row.getJSONArray("points");
+    if (points.length() > 100) throw new Exception("Too many provider points");
+    String activeName=reviewVar("Current_list_name");
+    String activePath=reviewVar("Current_folder_path");
+    route=reviewVar("manual_review_route_name");
+    if(route.length()==0) route=activeName;
+    route=reviewRouteName(route);
+    File folder=reviewRouteFolder(route,reviewVar("manual_review_ticket_root"),activeName,activePath);
+    String indexText=reviewVar("manual_review_ticket_index");
+    int index=0;
+    if(indexText.length()>0) {
+        if(!indexText.matches("[0-9]{1,4}")) throw new Exception("Invalid original ticket index");
+        index=Integer.parseInt(indexText);
+        if(index<1 || index>2000) throw new Exception("Invalid original ticket index");
+    }
+    File f=null;
+    if(index>0) {
+        f=reviewPairedImage(folder,route,address,index,activeName,activePath);
+        matchMethod="verified_pair_index";
+    } else {
+        f=reviewNamedImage(folder,address);
+        if(f!=null) matchMethod="unique_filename_address";
+        else {
+            f=reviewPairedImage(folder,route,address,0,activeName,activePath);
+            if(f!=null) matchMethod="unique_active_pair";
+        }
+    }
+    if(f==null) throw new Exception("No unique ticket for this address in the selected route; use an address-suffixed photo or the active verified ticket pair");
+    filename=f.getName();
+    tasker.setVariable("manual_review_ticket_path",f.getAbsolutePath());
+    /* Use the confirmed Tasker FileProvider method. Never send a file:// URI. */
+    try {
+        ticket=FileProvider.getUriForFile(context,context.getPackageName()+".fileprovider",f);
+    } catch (IllegalArgumentException originalNotShareable) {
+        /* Removable-card paths may be outside Tasker's FileProvider roots. Share an exact temporary copy instead. */
+        File shareDir=context.getExternalFilesDir(null);
+        if(shareDir==null || !shareDir.isDirectory()) throw new Exception("Original ticket cannot be shared from this storage volume");
+        temporaryTicket=File.createTempFile("manual_review_",filename.substring(filename.lastIndexOf('.')),shareDir);
+        java.io.FileInputStream input=null;
+        java.io.FileOutputStream target=null;
+        try {
+            input=new java.io.FileInputStream(f);
+            target=new java.io.FileOutputStream(temporaryTicket);
+            byte[] buffer=new byte[16384];
+            int size;
+            while((size=input.read(buffer))!=-1) target.write(buffer,0,size);
+        } finally {
+            try { if(target!=null) target.close(); } finally { if(input!=null) input.close(); }
+        }
+        ticket=FileProvider.getUriForFile(context,context.getPackageName()+".fileprovider",temporaryTicket);
+    }
+    context.grantUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    managerGrant = true;
+    try {
+        context.grantUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pickerGrant = true;
+    } catch (Exception ignored) { /* OsmAnd can still be used if picker isn't installed. */ }
+    Intent request = new Intent("net.osmand.osmandapidemo.MANUAL_ADDRESS_REVIEW");
+    request.setClassName(manager, "main.java.net.osmand.osmandapidemo.ProductionReviewActivity");
+    request.putExtra("request_id", id);
+    request.putExtra("review_json", row.toString());
+    request.setData(ticket);
+    request.setClipData(ClipData.newRawUri("Original ticket", ticket));
+    request.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    /* Do not add NEW_TASK: we need a result from this dedicated Activity. */
+    Intent answer = tasker.getWithActivityForResult(request).timeout(330L, TimeUnit.SECONDS).blockingGet();
+    if (answer == null) throw new Exception("No review result");
+    if (!id.equals(answer.getStringExtra("request_id"))) throw new Exception("Mismatched review request ID");
+    String returnedStatus = answer.getStringExtra("status");
+    if ("approved".equals(returnedStatus)) {
+        if (!address.equals(answer.getStringExtra("address"))) throw new Exception("Mismatched original ticket address");
+        double lat = answer.getDoubleExtra("lat", Double.NaN);
+        double lon = answer.getDoubleExtra("lon", Double.NaN);
+        if (Double.isNaN(lat) || Double.isInfinite(lat) || Double.isNaN(lon) || Double.isInfinite(lon) || lat < 41.0 || lat > 44.0 || lon < -74.0 || lon > -69.0) throw new Exception("Invalid approved coordinates");
+        String source = answer.getStringExtra("source_label");
+        if (source == null || source.trim().length() == 0) throw new Exception("Missing selected source");
+        output.put("lat", lat);
+        output.put("lon", lon);
+        output.put("source_label", source);
+        output.put("approval_mode", "manual");
+        status = "approved";
+    } else if ("cancelled".equals(returnedStatus) || "timeout".equals(returnedStatus) || "error".equals(returnedStatus)) {
+        status = returnedStatus;
+        reason = answer.getStringExtra("reason");
+    } else throw new Exception("Unknown review decision");
+} catch (Exception e) {
+    status = "error";
+    reason = e.getMessage() == null ? e.toString() : e.getMessage();
+} finally {
+    if (ticket != null) {
+        try { if (managerGrant) context.revokeUriPermission(manager, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+        try { if (pickerGrant) context.revokeUriPermission(picker, ticket, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+    }
+    if(temporaryTicket!=null) { try { temporaryTicket.delete(); } catch(Exception ignored) {} }
+}
+if (!"approved".equals(status)) {
+    output.remove("lat"); output.remove("lon"); output.remove("source_label"); output.remove("approval_mode");
+} else {
+    tasker.setVariable("manual_review_lat", Double.toString(output.getDouble("lat")));
+    tasker.setVariable("manual_review_lon", Double.toString(output.getDouble("lon")));
+}
+output.put("request_id", id);
+output.put("address", address);
+output.put("route_name",route);
+output.put("ticket_filename",filename);
+output.put("ticket_match",matchMethod);
+output.put("status", status);
+output.put("reason", reason == null ? "" : reason);
+tasker.setVariable("manual_review_result", output.toString());
+/* Set approved last, only after the validated JSON and both coordinates exist. */
+tasker.setVariable("manual_review_status", status);
+return output.toString();
