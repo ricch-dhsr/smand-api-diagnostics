@@ -47,5 +47,5 @@ String parkUncached(String a){Matcher m=Pattern.compile("(.+) (orange|athol)").m
 Map parkMemo=new HashMap();
 String park(String a){String hit=(String)parkMemo.get(a);if(hit!=null)return hit;String result=parkUncached(a);if(parkMemo.size()<20000)parkMemo.put(a,result);return result;}
 
-NativeEditorIdentity(Map map,List ts){mapping=map;towns=ts;normMemoReady=true;}
+NativeEditorIdentity(Map<?,?> map,List<?> ts){mapping=map;towns=ts;normMemoReady=true;}
 }
