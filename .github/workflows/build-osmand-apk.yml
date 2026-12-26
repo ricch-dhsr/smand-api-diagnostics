@@ -2,12 +2,13 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
       - 'location-manager-icon.png'
       - 'integration/manual-review/**'
+      - 'integration/native-editor/**'
 permissions:
   contents: read
 jobs:
@@ -2877,6 +2878,8 @@ jobs:
           p.write_text(s)
           print("Historical review patch applied; live photo requirement preserved")
           PY
+      - name: Integrate isolated known-good database editor
+        run: python3 integration/native-editor/apply_native.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -2956,6 +2959,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.30-legacy-migration-test
+          name: osmand-location-manager-build-15.6.31-known-good-editor-test
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
