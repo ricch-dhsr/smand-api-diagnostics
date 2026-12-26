@@ -19,6 +19,7 @@
     private val editorFilters=mutableMapOf<String,String>()
     private val editorScroll=mutableMapOf<String,Int>()
     private val editorWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun editorDp(n:Int)=(n*resources.displayMetrics.density+0.5f).toInt()
     private fun editorAlert(message:String){android.app.AlertDialog.Builder(this).setTitle("Known-good editor — TEST ONLY").setMessage(message).setPositiveButton("OK",null).show()}
     private fun editorForeground(){reviewCloseOverlay();startActivity(Intent(this,javaClass).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))}
     private fun editorConfirm(title:String,msg:String,action:()->Unit){editorForeground();android.app.AlertDialog.Builder(this).setTitle(title+" — TEST ONLY").setMessage(msg).setNegativeButton("Cancel",null).setPositiveButton("Confirm"){_,_->action()}.show()}
@@ -34,13 +35,13 @@
     }
     private fun editorChoose(title:String,key:String,items:List<NativeEditorStore.Choice>,cancel:()->Unit={}){
         editorForeground()
-        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(editorDp(12),editorDp(8),editorDp(12),editorDp(8))}
         val input=android.widget.EditText(this).apply{hint="Filter";setSingleLine(true);setText(editorFilters[key].orEmpty())}
         val count=android.widget.TextView(this)
         val list=android.widget.ListView(this)
         val adapter=android.widget.ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,mutableListOf<String>())
         list.adapter=adapter
-        panel.addView(input);panel.addView(count);panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,dp(360)))
+        panel.addView(input);panel.addView(count);panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,editorDp(360)))
         val dialog=android.app.AlertDialog.Builder(this).setTitle(title).setView(panel).setNegativeButton("Back"){_,_->cancel()}.create()
         var shown=items
         fun refresh(){val q=input.text.toString().trim().lowercase(java.util.Locale.US).split(Regex("\\s+")).filter{it.isNotBlank()};shown=items.filter{v->q.all{v.search.lowercase(java.util.Locale.US).contains(it)}};adapter.clear();adapter.addAll(shown.map{it.label});count.text="${shown.size} / ${items.size}"}
@@ -80,7 +81,7 @@
     }
     private fun editorHome(){
         reviewCloseOverlay()
-        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(dp(12),dp(12),dp(12),dp(12))}
+        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(editorDp(12),editorDp(12),editorDp(12),editorDp(12))}
         val title=android.widget.TextView(this).apply{textSize=20f;text="Known-good database editor — TEST ONLY";setTextColor(0xffa33c19.toInt())}
         panel.addView(title)
         fun b(label:String,act:()->Unit){panel.addView(android.widget.Button(this).apply{text=label;setOnClickListener{act()}})}
@@ -169,11 +170,11 @@
     }
     private fun editorAddress(selected:org.json.JSONObject?){
         editorForeground()
-        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(10),dp(10),dp(10))}
+        val panel=android.widget.LinearLayout(this).apply{orientation=1;setPadding(editorDp(10),editorDp(10),editorDp(10),editorDp(10))}
         val input=android.widget.EditText(this).apply{hint="Start typing number, street, town or lot";setSingleLine(true);setText(editorDraft)}
         val count=android.widget.TextView(this);val list=android.widget.ListView(this)
         val adapter=android.widget.ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,mutableListOf<String>());list.adapter=adapter
-        panel.addView(input);panel.addView(count);panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,dp(330)))
+        panel.addView(input);panel.addView(count);panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,editorDp(330)))
         val dialog=android.app.AlertDialog.Builder(this).setTitle("Search MassGIS / known good").setView(panel).setNegativeButton("Back",null).setPositiveButton("Use entered address",null).create()
         var suggestions=emptyList<NativeEditorStore.Suggestion>();var gen=0
         fun refresh(){
