@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -2823,6 +2823,60 @@ jobs:
         run: python3 integration/manual-review/apply.py
       - name: Restore tested office known-good review controls
         run: python3 integration/manual-review/known-good/apply.py
+      - name: Add isolated historical migration test review
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("source/osmand-api-demo-master/OsmAnd-api-sample/app/src/main/java/net/osmand/osmandapidemo/MainActivity.kt")
+          s=p.read_text()
+          def change(a,b):
+              global s
+              assert s.count(a)==1, (a,s.count(a))
+              s=s.replace(a,b,1)
+          change('private val productionMode: Boolean get() = this is ProductionReviewActivity','''private val productionMode: Boolean get() = this is ProductionReviewActivity
+              private val productionHistorical: Boolean get() = intent.action == "net.osmand.osmandapidemo.HISTORICAL_ADDRESS_REVIEW"''')
+          change('require(intent.action == "net.osmand.osmandapidemo.MANUAL_ADDRESS_REVIEW") { "Invalid review action" }','require(productionHistorical || intent.action == "net.osmand.osmandapidemo.MANUAL_ADDRESS_REVIEW") { "Invalid review action" }')
+          change('''            val photo = intent.data ?: error("Missing original ticket URI")
+                      require(photo.scheme == "content") { "Ticket must be a content URI" }
+                      // Check the grant and image header, not the filename or guessed ticket index.
+                      val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                      (contentResolver.openInputStream(photo) ?: error("Ticket unreadable")).use { android.graphics.BitmapFactory.decodeStream(it,null,opts) }
+                      require(opts.outWidth>0 && opts.outHeight>0) { "Original ticket cannot be decoded" }
+                      productionTicket=photo''','''            if(productionHistorical) {
+                          require(intent.data==null && row.optString("review_mode")=="legacy_migration_test") { "Not a historical test request" }
+                          require(row.optString("migration_candidate_id").matches(Regex("[A-Za-z0-9:_-]{3,100}"))) { "Missing historical candidate ID" }
+                          productionTicket=null
+                      } else {
+                          require(!row.has("review_mode") && !row.has("migration_candidate_id")) { "Historical data cannot enter live review" }
+                          val photo = intent.data ?: error("Missing original ticket URI")
+                          require(photo.scheme == "content") { "Ticket must be a content URI" }
+                          val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                          (contentResolver.openInputStream(photo) ?: error("Ticket unreadable")).use { android.graphics.BitmapFactory.decodeStream(it,null,opts) }
+                          require(opts.outWidth>0 && opts.outHeight>0) { "Original ticket cannot be decoded" }
+                          productionTicket=photo
+                      }''')
+          change('control("View Ticket") { productionViewTicket(row,fromMap) }','''if(productionHistorical) control("Historical evidence — no ticket photo") { productionForeground(); productionDetails(row,fromMap) }
+                  else control("View Ticket") { productionViewTicket(row,fromMap) }''')
+          change('text="Manual verification — coordinates only\n"+row.optString("reason")','text=(if(productionHistorical) "HISTORICAL MIGRATION — TEST ONLY — no ticket photo\n" else "Manual verification — coordinates only\n")+row.optString("reason")')
+          change('''                val uri=productionTicket ?: error("Original ticket unavailable")
+                          intent.putExtra("request_id",token).putExtra("ticket_uri",uri.toString())
+                          intent.data=uri
+                          intent.clipData=android.content.ClipData.newRawUri("Original ticket",uri)
+                          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)''','''                intent.putExtra("request_id",token)
+                          if(!productionHistorical) {
+                              val uri=productionTicket ?: error("Original ticket unavailable")
+                              intent.putExtra("ticket_uri",uri.toString())
+                              intent.data=uri
+                              intent.clipData=android.content.ClipData.newRawUri("Original ticket",uri)
+                              intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          }''')
+          change('''        if(status=="approved" && chosen!=null) {''','''        if(productionHistorical) answer.putExtra("review_mode","legacy_migration_test").putExtra("migration_candidate_id",row?.optString("migration_candidate_id") ?: "")
+                  if(status=="approved" && chosen!=null) {''')
+          assert s.count("15.6.29 Tasker Known Good Review Experimental")==2
+          s=s.replace("15.6.29 Tasker Known Good Review Experimental","15.6.30 Historical Migration TEST")
+          p.write_text(s)
+          print("Historical review patch applied; live photo requirement preserved")
+          PY
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -2902,6 +2956,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.29-tasker-known-good-review-experimental
+          name: osmand-location-manager-build-15.6.30-legacy-migration-test
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
