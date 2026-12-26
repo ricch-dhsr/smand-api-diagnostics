@@ -11,7 +11,15 @@ internal class NativeEditorStore(private val dir:File) {
     val file=File(dir,"native_editor_test.sqlite")
     private val backups=File(dir,"native_editor_backups").apply{mkdirs()}
     data class Entry(val id:Long,val address:String,val key:String,val lat:Double,val lon:Double,val by:String,val date:String,val aliases:List<String>)
-    data class Suggestion(val address:String,val lat:Double,val lon:Double,val label:String,val id:Long=0)
+    data class Suggestion(val address:String,val lat:Double,val lon:Double,val label:String,val id:Long=0,val distance:Float?=null)
+    data class ParkInfo(val name:String,val source:String)
+    val parkNames=listOf("Leisure Woods","Miller's Woods and River Bend","Pioneer Place")
+    private fun parkSite(site:String)=when(site.uppercase(Locale.US)){
+        "LEISURE WOODS"->parkNames[0]
+        "MILLER'S WOODS AND RIVER BEND"->parkNames[1]
+        "PIONEER PLACE CONDOMINIUMS"->parkNames[2]
+        else->null
+    }
     data class Candidate(val id:String,val evidence:JSONObject,val status:String)
     data class Choice(val label:String,val search:String=label,val action:()->Unit)
     private fun open(f:File=file,write:Boolean=false):SQLiteDatabase {
@@ -43,6 +51,35 @@ internal class NativeEditorStore(private val dir:File) {
     @Synchronized fun candidates()=open().use{db-> db.rawQuery("SELECT candidate_id,evidence_json,status FROM native_editor_candidates ORDER BY candidate_id",null).use{c->
         val all=mutableListOf<Candidate>();while(c.moveToNext())all.add(Candidate(c.getString(0),JSONObject(c.getString(1)),c.getString(2)));all
     }}
+    private fun hasParkTable(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_editor_park_assignments'",null).use{it.moveToFirst()}
+    @Synchronized fun parks():Map<Long,ParkInfo> =open().use{db->
+        val n=identity(db);val linked=mutableMapOf<Long,MutableSet<String>>()
+        db.rawQuery("SELECT l.location_id,m.site FROM location_massgis_links l JOIN massgis m ON m.id=l.massgis_id WHERE m.site<>''",null).use{while(it.moveToNext()){val park=parkSite(it.getString(1));if(park!=null)linked.getOrPut(it.getLong(0)){mutableSetOf()}.add(park)}}
+        val out=mutableMapOf<Long,ParkInfo>()
+        for(e in rows(db)){
+            val matches=mutableSetOf<String>();matches.addAll(linked[e.id].orEmpty())
+            for(a in (e.aliases+e.address).distinct()){
+                val known=n.park(a).substringBefore(':')
+                when(known){"leisure"->matches.add(parkNames[0]);"daniel"->matches.add(parkNames[1]);"pioneer"->matches.add(parkNames[2])}
+                // Classification only. These street associations do not create lot equivalence or aliases.
+                val clean=n.cleanPark(a)
+                if(Regex("^[0-9]+[a-z]? (?:lori circle|lori cir|jeri drive) (?:athol|orange)$").matches(clean))matches.add(parkNames[1])
+                if(Regex("^113 new athol road(?: (?:lot|unit|apt|apartment|#) ?[0-9]+[a-z]?)? orange$").matches(clean) ||
+                    Regex("^[0-9]+[a-z]? pioneer place orange$").matches(clean))matches.add(parkNames[2])
+            }
+            if(matches.size==1)out[e.id]=ParkInfo(matches.first(),"Address / linked MassGIS")
+            if(matches.size>1)out[e.id]=ParkInfo("Conflicting park classifications","Needs manual review")
+        }
+        if(hasParkTable(db))db.rawQuery("SELECT location_id,park_name FROM native_editor_park_assignments",null).use{while(it.moveToNext()){val name=it.getString(1);if(name.isBlank())out[it.getLong(0)]=ParkInfo("","Explicitly not a park")else out[it.getLong(0)]=ParkInfo(name,"Manually assigned")}}
+        out
+    }
+    @Synchronized fun assignPark(e:Entry,name:String?)=write("park classification #${e.id}: "+(name?:"automatic")){db->
+        current(db,e);require(name==null||name.isBlank()||name in parkNames)
+        db.execSQL("CREATE TABLE IF NOT EXISTS native_editor_park_assignments(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,park_name TEXT NOT NULL)")
+        if(name==null)db.execSQL("DELETE FROM native_editor_park_assignments WHERE location_id=?",arrayOf(e.id))
+        else db.execSQL("INSERT OR REPLACE INTO native_editor_park_assignments(location_id,park_name) VALUES(?,?)",arrayOf(e.id,name))
+        e.id
+    }
     private fun identity(db:SQLiteDatabase):NativeEditorIdentity {
         val map=mutableMapOf<String,MutableList<String>>();val towns=mutableSetOf<String>()
         db.rawQuery("SELECT community,municipality FROM community_mapping",null).use{while(it.moveToNext()){val a=it.getString(0);val b=it.getString(1);map.getOrPut(a){mutableListOf()}.add(b);towns.add(a);towns.add(b)}}
@@ -109,6 +146,10 @@ internal class NativeEditorStore(private val dir:File) {
     @Synchronized fun removeAlias(e:Entry,a:String)=write("remove alias #${e.id}: $a"){db->
         current(db,e);require(a!=e.address && a in e.aliases);db.execSQL("DELETE FROM aliases WHERE alias=? AND location_id=?",arrayOf(a,e.id));e.id
     }
+    @Synchronized fun promoteAlias(e:Entry,a:String):Long {
+        require(a!=e.address && a in e.aliases){"Select an existing alias"}
+        return rename(e,a)
+    }
     @Synchronized fun rename(e:Entry,a:String)=write("rename #${e.id}: ${e.address} to $a"){db->
         current(db,e);val n=identity(db);unique(db,n,a,e.id)
         db.execSQL("INSERT OR IGNORE INTO aliases VALUES(?,?)",arrayOf(e.address,e.id));db.execSQL("INSERT OR IGNORE INTO aliases VALUES(?,?)",arrayOf(a,e.id))
@@ -129,6 +170,7 @@ internal class NativeEditorStore(private val dir:File) {
         for(t in listOf("production_verification_evidence","manual_resolutions","location_massgis_links","delivery_details","native_editor_candidates")){
             db.rawQuery("SELECT count(*) FROM $t WHERE location_id=?",arrayOf(drop.id.toString())).use{it.moveToFirst();check(it.getInt(0)==0){"Merge held: #${drop.id} has $t evidence; no data discarded"}}
         }
+        if(hasParkTable(db))db.rawQuery("SELECT 1 FROM native_editor_park_assignments WHERE location_id=?",arrayOf(drop.id.toString())).use{check(!it.moveToFirst()){"Merge held: source has a manual park classification. Review it first."}}
         (drop.aliases+drop.address).distinct().forEach{db.execSQL("INSERT OR IGNORE INTO aliases VALUES(?,?)",arrayOf(it,keep.id))}
         db.execSQL("DELETE FROM aliases WHERE location_id=?",arrayOf(drop.id));db.execSQL("DELETE FROM locations WHERE id=?",arrayOf(drop.id));keep.id
     }
@@ -144,17 +186,32 @@ internal class NativeEditorStore(private val dir:File) {
         check(listOf("-journal","-wal","-shm").none{File(file.path+it).exists()}){"Close database before restoring"}
         check(tmp.renameTo(file)){"Restore failed"}
     }
+    private fun readSuggestions(c:android.database.Cursor):List<Suggestion>{
+        val out=mutableListOf<Suggestion>()
+        while(c.moveToNext()){
+            val unit=c.getString(3).orEmpty();val site=c.getString(4).orEmpty()
+            val a=c.getString(1)+" "+c.getString(2)+(if(unit.isNotBlank())(if(site=="LEISURE WOODS"||site.contains("RIVER BEND"))" Lot " else " Unit ")+unit else "")+", "+c.getString(5)+", MA "+c.getString(6).orEmpty()
+            val lat=c.getDouble(7);val lon=c.getDouble(8)
+            if(lat in 41.0..44.0&&lon in -74.0..-69.0)out.add(Suggestion(a,lat,lon,"MassGIS #${c.getLong(0)} • ${c.getString(9)}"+if(site.isNotBlank())" • $site" else "",c.getLong(0)))
+        }
+        return out
+    }
+    private val columns="m.id,m.number,m.street,m.unit,m.site,m.town,m.zip,m.lat,m.lon,m.point_type"
+    @Synchronized fun nearbyMassgis(lat:Double,lon:Double,radius:Double=120.0,limit:Int=60):List<Suggestion> =open().use{db->
+        coords(lat,lon)
+        val dy=radius/110000.0;val dx=radius/(110000.0*kotlin.math.cos(Math.toRadians(lat)))
+        val points=db.rawQuery("SELECT $columns FROM massgis m WHERE m.lat BETWEEN ? AND ? AND m.lon BETWEEN ? AND ?",arrayOf((lat-dy).toString(),(lat+dy).toString(),(lon-dx).toString(),(lon+dx).toString())).use{readSuggestions(it)}
+        points.map{p->val d=FloatArray(1);android.location.Location.distanceBetween(lat,lon,p.lat,p.lon,d);p.copy(distance=d[0])}.filter{it.distance!!<=radius}.sortedBy{it.distance}.take(limit)
+    }
+    @Synchronized fun parkSuggestions(name:String):List<Suggestion> =open().use{db->
+        val site=when(name){parkNames[0]->"LEISURE WOODS";parkNames[1]->"MILLER'S WOODS AND RIVER BEND";parkNames[2]->"PIONEER PLACE CONDOMINIUMS";else->error("Unknown park")}
+        db.rawQuery("SELECT $columns FROM massgis m WHERE m.site=? ORDER BY CAST(m.unit AS INTEGER),m.unit,m.id",arrayOf(site)).use{readSuggestions(it)}
+    }
     @Synchronized fun suggestions(query:String):List<Suggestion> =open().use{db->
         val tokens=query.lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter{it.isNotBlank()}.take(8)
         if(tokens.isEmpty())return@use emptyList()
         val where=tokens.joinToString(" AND "){"lower(m.number||' '||m.street||' '||coalesce(m.unit,'')||' '||coalesce(m.site,'')||' '||m.town||' '||coalesce(m.community,'')||' '||coalesce(m.zip,'')) LIKE ?"}
         val args=tokens.map{"%$it%"}.toTypedArray()
-        db.rawQuery("SELECT m.id,m.number,m.street,m.unit,m.site,m.town,m.zip,m.lat,m.lon,m.point_type FROM massgis m WHERE $where ORDER BY CASE WHEN m.number=? THEN 0 ELSE 1 END,m.street,m.number LIMIT 100",args+tokens.first()).use{c->
-            val out=mutableListOf<Suggestion>();while(c.moveToNext()){
-                val unit=c.getString(3).orEmpty();val site=c.getString(4).orEmpty()
-                val a=c.getString(1)+" "+c.getString(2)+(if(unit.isNotBlank())(if(site.contains("WOODS")||site.contains("RIVER BEND"))" Lot " else " Unit ")+unit else "")+", "+c.getString(5)+", MA "+c.getString(6).orEmpty()
-                val lat=c.getDouble(7);val lon=c.getDouble(8);if(lat in 41.0..44.0&&lon in -74.0..-69.0)out.add(Suggestion(a,lat,lon,"MassGIS #${c.getLong(0)} • ${c.getString(9)}"+if(site.isNotBlank())" • $site" else "",c.getLong(0)))
-            };out
-        }
+        db.rawQuery("SELECT $columns FROM massgis m WHERE $where ORDER BY CASE WHEN m.number=? THEN 0 ELSE 1 END,m.street,m.number LIMIT 100",args+tokens.first()).use{readSuggestions(it)}
     }
 }
