@@ -197,6 +197,10 @@ internal class NativeEditorStore(private val dir:File) {
         return out
     }
     private val columns="m.id,m.number,m.street,m.unit,m.site,m.town,m.zip,m.lat,m.lon,m.point_type"
+    // Display existing recorded provider links as evidence, even when outside the local radius.
+    @Synchronized fun linkedMassgis(id:Long):List<Suggestion> =open().use{db->
+        db.rawQuery("SELECT $columns FROM massgis m JOIN location_massgis_links l ON l.massgis_id=m.id WHERE l.location_id=? ORDER BY m.id LIMIT 60",arrayOf(id.toString())).use{readSuggestions(it)}
+    }
     @Synchronized fun nearbyMassgis(lat:Double,lon:Double,radius:Double=120.0,limit:Int=60):List<Suggestion> =open().use{db->
         coords(lat,lon)
         val dy=radius/110000.0;val dx=radius/(110000.0*kotlin.math.cos(Math.toRadians(lat)))
