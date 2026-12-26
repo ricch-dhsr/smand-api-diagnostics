@@ -26,6 +26,18 @@ change('productionKnownRemoveStale()\n        val generation=','if(!editorMode) 
 change('private val productionKnownRegistryKey = "pending_known_good_layers"','private val productionKnownRegistryKey get() = if(editorMode) "pending_editor_known_good_layers" else "pending_known_good_layers"')
 change('private fun productionKnownRemove() {\n        productionKnownGeneration++','private fun productionKnownRemove() {\n        if(editorMode) editorRemoveContextButtons()\n        productionKnownGeneration++')
 change('val query=row.getString("address")\n        val lat=center.getDouble','val query=if(editorMode) editorDraft else row.getString("address")\n        val lat=center.getDouble')
+# Filter editor-only offline suggestions without changing normal Tasker results.
+change('android.app.AlertDialog.Builder(this).setTitle("OsmAnd candidates — verify against ticket").setItems(labels.toTypedArray()) { _,i ->','''if(editorMode) {
+                    editorChoose("Offline OsmAnd results","osmand-search",candidates.mapIndexed { i,found ->
+                        NativeEditorStore.Choice(labels[i]) {
+                            val pt=editorPoint("OsmAnd "+labels[i],found.latitude,found.longitude,"#4285f4")
+                            row.getJSONArray("points").put(pt)
+                            editorShow(row,org.json.JSONObject(pt.toString()).put("color","#df4040"),false)
+                        }
+                    },{editorShow(row,reviewCustom,false)})
+                    return@runOnUiThread
+                }
+                android.app.AlertDialog.Builder(this).setTitle("OsmAnd candidates — verify against ticket").setItems(labels.toTypedArray()) { _,i ->''')
 change('productionKnownVisible+=batch.members','if(editorMode) editorRegisterMarkerLayer(layer,batch)\n                productionKnownVisible+=batch.members')
 change('panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })','panel.addView(android.widget.Button(this).apply { text = "Database management"; setOnClickListener { reviewDatabaseMenu() } })\n            panel.addView(android.widget.Button(this).apply { text = "Known-good database editor — TEST"; setOnClickListener { startActivity(Intent(this@MainActivity,KnownGoodEditorActivity::class.java)) } })')
 # In existing overlay exception handler, return to editor panel on editor error.
@@ -65,7 +77,11 @@ h=h[:pos]+"""
     public double[] nativeEditorMapCenter(){
         try{
             if(mIOsmAndAidlInterface==null)return null;
-            Object info=mIOsmAndAidlInterface.getAppInfo();
+            Object info=null;
+            for(java.lang.reflect.Method method:mIOsmAndAidlInterface.getClass().getMethods()){
+                if(method.getName().equals("getAppInfo") && method.getParameterTypes().length==0){info=method.invoke(mIOsmAndAidlInterface);break;}
+            }
+            if(info==null)return null;
             Object loc=info.getClass().getMethod("getMapLocation").invoke(info);
             if(loc==null)return null;
             return new double[]{((Number)loc.getClass().getMethod("getLatitude").invoke(loc)).doubleValue(),((Number)loc.getClass().getMethod("getLongitude").invoke(loc)).doubleValue()};
