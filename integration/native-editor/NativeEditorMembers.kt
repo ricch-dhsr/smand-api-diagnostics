@@ -51,6 +51,7 @@
     private fun editorAlert(message:String){
         val back=editorDialogReturn
         val resume=editorMapActive
+        if(resume)editorForeground()
         android.app.AlertDialog.Builder(this).setTitle("Known-good editor — TEST ONLY").setMessage(message)
             .setPositiveButton("OK"){_,_->if(back!=null||resume)editorReturn()}
             .setOnCancelListener{if(back!=null||resume)editorReturn()}.show()
@@ -94,7 +95,7 @@
         var shown=items
         fun refresh(){val q=input.text.toString().trim().lowercase(java.util.Locale.US).split(Regex("\\s+")).filter{it.isNotBlank()};shown=items.filter{v->q.all{v.search.lowercase(java.util.Locale.US).contains(it)}};adapter.clear();adapter.addAll(shown.map{it.label});count.text="${shown.size} / ${items.size}"}
         fun open(v:NativeEditorStore.Choice){remember();dialog.dismiss();editorDialogReturn={editorDialogReturn=parent;editorChoose(title,key,items,cancel,commands)};v.action()}
-        refresh();editorScroll[key]?.let{list.setSelectionFromTop(it.first,it.second)}
+        refresh();editorScroll[key]?.let{pos->list.post{list.setSelectionFromTop(pos.first,pos.second)}}
         input.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){editorFilters[key]=s.toString();refresh();list.setSelection(0)};override fun afterTextChanged(s:android.text.Editable?){} })
         list.setOnItemClickListener{_,_,i,_->shown.getOrNull(i)?.let{open(it)}}
         for(v in commands)commandBar.addView(android.widget.Button(this).apply{text=v.label;setOnClickListener{open(v)}},android.widget.LinearLayout.LayoutParams(0,-2,1f))
@@ -127,20 +128,23 @@
         val key="$lat,$lon"
         if(!forceCenter&&row.optString("editor_massgis_anchor")==key)return
         val arr=org.json.JSONArray();base.forEach{arr.put(it)}
-        val nearby=runCatching{editorStore.nearbyMassgis(lat,lon)}.getOrElse{emptyList()}
-        for(p in nearby){
+        val nearby=runCatching{editorStore.nearbyMassgis(lat,lon)}.getOrElse{
+            Toast.makeText(this,"MassGIS nearby lookup failed",Toast.LENGTH_SHORT).show();emptyList()
+        }
+        val linked=editorEntry?.let{e->runCatching{editorStore.linkedMassgis(e.id)}.getOrElse{emptyList()}}.orEmpty()
+        for(p in (linked+nearby).distinctBy{it.id}){
             if(base.any{it.optString("label").contains("MassGIS #"+p.id+" ") || it.optString("label")=="MassGIS #"+p.id})continue
-            arr.put(editorPoint(p.label+" • "+p.address,p.lat,p.lon).put("editor_nearby_massgis",true).put("massgis_id",p.id))
+            arr.put(editorPoint(p.label+(if(linked.any{it.id==p.id})" • recorded link" else "")+" • "+p.address,p.lat,p.lon).put("editor_nearby_massgis",true).put("massgis_id",p.id))
         }
         val originalAnchor=selected?:base.firstOrNull()
         row.put("points",arr).put("editor_massgis_anchor",if(forceCenter&&originalAnchor!=null)"${originalAnchor.optDouble("lat")},${originalAnchor.optDouble("lon")}" else key)
     }
     private fun editorShow(row:org.json.JSONObject,selected:org.json.JSONObject?=null,fit:Boolean=true){
-        editorDialogReturn=null;editorMapActive=true
-        editorRow=row;reviewRows=org.json.JSONArray().put(row)
-        editorAttachMassgis(row,selected)
+        editorDialogReturn=null;editorMapActive=false
+        editorRow=row;reviewRows=org.json.JSONArray().put(row);reviewCustom=selected
         if(!android.provider.Settings.canDrawOverlays(this)){editorForeground();editorAlert("Enable this app's display-over-other-apps permission to use the map.");return}
         if(mAidlHelper?.isTaskerServiceConnected()!=true){editorForeground();editorAlert("OsmAnd is not connected. Open OsmAnd and retry View map.");return}
+        editorMapActive=true;editorAttachMassgis(row,selected)
         editorInstallCallback()
         reviewMap(row,selected,fit)
     }
@@ -207,7 +211,7 @@
     private fun editorParkMassgis(name:String){
         val points=editorStore.parkSuggestions(name)
         editorChoose("$name — MassGIS candidates, NOT known good","park-massgis:"+name,points.map{p->NativeEditorStore.Choice(p.address+" • "+p.label,p.address+" "+p.label){
-            editorMapFirst=false;editorNewReturn={editorParkMassgis(name)};editorEntry=null;editorCandidate=null;editorAssociation=null;editorSplit=null;editorDraft=p.address;editorOrigin="park:"+name
+            editorMapFirst=false;editorNewReturn={editorParkMassgis(name)};editorEntry=null;editorCandidate=null;editorAssociation=null;editorSplit=null;editorDraft=p.address;editorOrigin="park-massgis:"+name
             editorShow(editorMakeRow("TEST · "+p.address,listOf(editorPoint(p.label,p.lat,p.lon))),null,true)
         }})
     }
@@ -232,6 +236,7 @@
             editorOrigin=="parks"->editorParkList()
             editorOrigin=="stacked"->editorStacked()
             editorOrigin=="queue"->editorQueueMenu()
+            editorOrigin.startsWith("park-massgis:")->editorParkMassgis(editorOrigin.substringAfter("park-massgis:"))
             editorOrigin.startsWith("park:")->editorParkGroup(editorOrigin.substringAfter("park:"))
             else->editorList(editorEntries,"Known-good locations","all")
         }
@@ -241,7 +246,7 @@
         val choices=editorStore.parkNames.map{name->NativeEditorStore.Choice(name){editorConfirm("Assign park",e.address+" → "+name+"\nClassification only; coordinates and aliases are unchanged."){editorAction({editorStore.assignPark(e,name)}){editorRefresh(it)}}}}+
             listOf(NativeEditorStore.Choice("Not a park"){editorConfirm("Remove park classification",e.address){editorAction({editorStore.assignPark(e,"")}){editorRefresh(it)}}},
             NativeEditorStore.Choice("Use automatic classification"){editorConfirm("Use address / MassGIS classification",e.address){editorAction({editorStore.assignPark(e,null)}){editorRefresh(it)}}})
-        editorChoose("Park: "+(current?.name?.ifBlank{"Not a park"}?:"Unclassified"),"park-assign",choices)
+        editorChoose("Park: "+(current?.name?.ifBlank{"Not a park"}?:"Unclassified")+(current?.source?.let{" — "+it}?:""),"park-assign",choices)
     }
     private fun editorTarget(e:NativeEditorStore.Entry){
         val c=editorCandidate
@@ -260,15 +265,15 @@
     }
     private fun editorOpen(id:Long){
         val e=editorEntries.firstOrNull{it.id==id}?:run{editorAlert("Location no longer exists");return}
-        editorEntry=e;editorCandidate=null;editorAssociation=null;editorDraft=e.address;editorSplit=null
+        editorNewReturn=null;editorMapFirst=false;editorEntry=e;editorCandidate=null;editorAssociation=null;editorDraft=e.address;editorSplit=null
         editorShow(editorMakeRow("TEST · "+e.address+" (#"+e.id+")",listOf(editorPoint("Known good #"+e.id,e.lat,e.lon,productionKnownColor))),null,true)
     }
     private fun editorRefresh(id:Long){
         val e=editorEntries.firstOrNull{it.id==id}?:run{editorAlert("Location no longer exists");return}
         val row=editorRow
         if(editorEntry?.id!=id||row==null){editorOpen(id);return}
-        editorEntry=e;editorDraft=e.address;editorSplit=null;editorAssociation=null
         val keepSelected=if(editorEntry?.lat==e.lat&&editorEntry?.lon==e.lon)reviewCustom else null
+        editorEntry=e;editorDraft=e.address;editorSplit=null;editorAssociation=null
         row.put("address","TEST · "+e.address+" (#"+e.id+")").put("points",org.json.JSONArray().put(editorPoint("Known good #"+e.id,e.lat,e.lon,productionKnownColor))).remove("editor_massgis_anchor")
         editorShow(row,keepSelected,false)
     }
@@ -472,10 +477,10 @@
         control("Fit markers"){if(e==null&&c==null&&editorDraft.isBlank())editorFitAll()else editorShow(row,reviewCustom,true)}
         control("Open list"){editorOpenOriginList()}
         val orangeCount=reviewLivePoints(row).count{it.optString("color")=="#f5a23a"}
-        control((if("#f5a23a" in reviewHidden)"○ MassGIS: OFF" else "● MassGIS: ON")+" ($orangeCount local points)"){
+        control((if("#f5a23a" in reviewHidden)"○ MassGIS: OFF" else "● MassGIS: ON")+" ($orangeCount points)"){
             if(!reviewHidden.add("#f5a23a"))reviewHidden.remove("#f5a23a");editorShow(row,reviewCustom,false)
         }
-        control("MassGIS near map center"){editorAttachMassgis(row,reviewCustom,true);reviewHidden.remove("#f5a23a");reviewMap(row,reviewCustom,false)}
+        control("MassGIS near map center"){if(editorCenter()==null){editorAlert("Map center unavailable; open a known-good address first")}else{editorAttachMassgis(row,reviewCustom,true);reviewHidden.remove("#f5a23a");reviewMap(row,reviewCustom,false)}}
         if(orangeCount>0)control("Select MassGIS candidate ($orangeCount)"){editorProviderList()}
         val kg=control(productionKnownLabel()){productionKnownToggle(row,true)};productionKnownMapLabel=java.lang.ref.WeakReference(kg);productionKnownRefreshLabel()
         control("Select known good near map center"){editorNearby()}
