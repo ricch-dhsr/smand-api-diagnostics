@@ -2936,11 +2936,7 @@ jobs:
         run: |
           cd source/osmand-api-demo-master/OsmAnd-api-sample
           chmod +x gradlew
-          for attempt in 1 2 3; do
-            if ./gradlew --no-daemon assembleDebug; then exit 0; fi
-            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 60)); fi
-          done
-          exit 1
+          ./gradlew --no-daemon assembleDebug
       - name: Verify final APK signing certificate
         run: |
           set -euo pipefail
