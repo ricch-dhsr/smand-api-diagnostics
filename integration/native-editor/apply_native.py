@@ -24,7 +24,7 @@ change('if(!productionMode && reviewDbFile().exists())','if(!productionMode && !
 change('private fun reviewDb():android.database.sqlite.SQLiteDatabase { check(!productionMode)','private fun reviewDb():android.database.sqlite.SQLiteDatabase { check(!productionMode && !editorMode)')
 change('productionKnownRemoveStale()\n        val generation=','if(!editorMode) productionKnownRemoveStale()\n        val generation=')
 change('private val productionKnownRegistryKey = "pending_known_good_layers"','private val productionKnownRegistryKey get() = if(editorMode) "pending_editor_known_good_layers" else "pending_known_good_layers"')
-change('private fun productionKnownRemove() {\n        productionKnownGeneration++','private fun productionKnownRemove() {\n        if(editorMode) editorRemoveContextButtons()\n        productionKnownGeneration++')
+change('private fun productionKnownRemove() {\n        productionKnownGeneration++','private fun productionKnownRemove() {\n        if(editorMode) editorRemoveKnownContextButtons()\n        productionKnownGeneration++')
 change('val query=row.getString("address")\n        val lat=center.getDouble','val query=if(editorMode) editorDraft else row.getString("address")\n        val lat=center.getDouble')
 # Filter editor-only offline suggestions without changing normal Tasker results.
 change('android.app.AlertDialog.Builder(this).setTitle("OsmAnd candidates — verify against ticket").setItems(labels.toTypedArray()) { _,i ->','''if(editorMode) {
@@ -48,7 +48,13 @@ def add(m):
  return m[1]+f'\n        if(editorMode && {m[2]} in 15910..15912) {{ editorActivityResult({m[2]},{m[3]},{m[4]}); return }}'
 s,n=re.subn(pattern,add,s,count=1);assert n==1
 assert s.count("15.6.30 Historical Migration TEST")==2
-s=s.replace("15.6.30 Historical Migration TEST","15.6.31 Known Good Editor TEST")
+s=s.replace("15.6.30 Historical Migration TEST","15.6.32 Known Good Editor TEST")
+# Editor-only provider visibility is retained across rows. Nearby references are excluded from automatic fit.
+change('if (reviewActive !== row) { reviewHidden.clear(); reviewCustom=null; reviewHighlight=null }','if (reviewActive !== row) { if(!editorMode) reviewHidden.clear(); reviewCustom=null; reviewHighlight=null }')
+change('val fit=if(visible.isEmpty()) listOf(pts.getJSONObject(0)) else visible','val fitCandidates=if(editorMode) visible.filterNot { it.optBoolean("editor_nearby_massgis") } else visible\n                val fit=if(fitCandidates.isEmpty()) listOf(pts.getJSONObject(0)) else fitCandidates')
+change('aidl.refreshMap()\n            if((!productionMode && !editorMode) || reviewOverlay==null) returnToOsmandMap()', 'if(editorMode) editorRegisterProviders(groups)\n            aidl.refreshMap()\n            if((!productionMode && !editorMode) || reviewOverlay==null) returnToOsmandMap()')
+# Marker icon caches must be isolated between the regular production review and editor.
+change('if(productionMode) "production_"+productionLayerSuffix+"_" else "review_"','if(productionMode || editorMode) "production_"+productionLayerSuffix+"_" else "review_"')
 p.write_text(s)
 for f in ["NativeEditorStore.kt","NativeEditorIdentity.java"]:shutil.copyfile(here/f,base/f)
 (base/"KnownGoodEditorActivity.kt").write_text("""package main.java.net.osmand.osmandapidemo
@@ -67,9 +73,12 @@ pos=h.rfind("}")
 assert pos>0
 h=h[:pos]+"""
     public long nativeEditorContext(String id,String appPackage,String layerId,java.util.List<String> pointsIds){
+        return nativeEditorContext(id,appPackage,layerId,pointsIds,"Edit known good");
+    }
+    public long nativeEditorContext(String id,String appPackage,String layerId,java.util.List<String> pointsIds,String label){
         try {
             if(mIOsmAndAidlInterface==null)return -1L;
-            AContextMenuButton button=new AContextMenuButton(15790,"Edit known good","Edit known good","","",false,true);
+            AContextMenuButton button=new AContextMenuButton(15790,label,label,"","",false,true);
             ContextMenuButtonsParams params=new ContextMenuButtonsParams(button,null,id,appPackage,layerId,-1L,pointsIds);
             return mIOsmAndAidlInterface.addContextMenuButtons(params,mIOsmAndAidlCallback);
         }catch(Exception e){return -1L;}
