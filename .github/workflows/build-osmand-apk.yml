@@ -2889,6 +2889,35 @@ jobs:
         run: python3 integration/manual-review/test_ticket_resolver.py
       - name: Test Initial Save manual transaction
         run: python3 integration/manual-review/initial-save/test_manual_integration.py
+      - name: Test editor identity and explicit queue isolation
+        run: |
+          set -euo pipefail
+          D="$(mktemp -d)"
+          cat > "$D/EditorIdentityCheck.java" <<'JAVA'
+          package main.java.net.osmand.osmandapidemo;
+          import java.util.*;
+          public class EditorIdentityCheck {
+            public static void main(String[] args) {
+              NativeEditorIdentity n = new NativeEditorIdentity(new HashMap<String,List<String>>(),Arrays.asList("orange","athol"));
+              String[][] tests = {{"12 Jeri Drive, Athol, MA 01331","daniel:12"},{"519 East River Street Lot 34, Orange, MA 01364","leisure:34"},{"113 New Athol Road Unit 56, Orange, MA 01364","pioneer:56"},{"56 Pioneer Place, Orange, MA 01364","pioneer:56"},{"42 Example Road, Orange, MA 01364",""}};
+              for(String[] t: tests) if(!n.park(t[0]).equals(t[1])) throw new AssertionError("Park identity regression");
+              System.out.println("Park identity tests passed");
+            }
+          }
+          JAVA
+          javac -d "$D" integration/native-editor/NativeEditorIdentity.java "$D/EditorIdentityCheck.java"
+          java -cp "$D" main.java.net.osmand.osmandapidemo.EditorIdentityCheck
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("integration/native-editor/NativeEditorMembers.kt").read_text()
+          import re
+          writes=re.findall(r"^\s*(?:private var )?editorQueue\s*=.*$",s,re.M)
+          assert len(writes)==3,writes
+          assert "editorQueue=entries.map" not in s
+          assert 'getSharedPreferences("native_editor_intentional_queue_v2"' in s
+          assert "editorSetQueue" in s and "Open list" in s
+          print("Three queue assignments only: initialization, explicit persisted load, and explicit writer")
+          PY
       - name: Test full known-good snapshot and stacking
         run: python3 integration/manual-review/known-good/test_known_good_snapshot.py
       - name: Test Tasker snapshot writer and manual transaction
