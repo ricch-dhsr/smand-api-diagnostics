@@ -2857,7 +2857,7 @@ jobs:
                       }''')
           change('control("View Ticket") { productionViewTicket(row,fromMap) }','''if(productionHistorical) control("Historical evidence — no ticket photo") { productionForeground(); productionDetails(row,fromMap) }
                   else control("View Ticket") { productionViewTicket(row,fromMap) }''')
-          change('text="Manual verification — coordinates only\n"+row.optString("reason")','text=(if(productionHistorical) "HISTORICAL MIGRATION — TEST ONLY — no ticket photo\n" else "Manual verification — coordinates only\n")+row.optString("reason")')
+          change('text="Manual verification — coordinates only\\n"+row.optString("reason")','text=(if(productionHistorical) "HISTORICAL MIGRATION — TEST ONLY — no ticket photo\\n" else "Manual verification — coordinates only\\n")+row.optString("reason")')
           change('''                val uri=productionTicket ?: error("Original ticket unavailable")
                           intent.putExtra("request_id",token).putExtra("ticket_uri",uri.toString())
                           intent.data=uri
