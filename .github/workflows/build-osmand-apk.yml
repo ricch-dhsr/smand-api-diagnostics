@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -3421,6 +3421,96 @@ jobs:
           g.write_text(s)
           print("15.6.40 verifier rejection dialog + menu row applied")
           PYCODE
+      - name: Preserve activities on physical keyboard configuration changes
+        run: |
+          python3 - source <<'PYCODE'
+          from pathlib import Path
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          
+          root = Path(sys.argv[1])
+          app = root / "osmand-api-demo-master/OsmAnd-api-sample/app"
+          manifest = app / "src/main/AndroidManifest.xml"
+          p = app / "src/main/java/net/osmand/osmandapidemo/MainActivity.kt"
+          g = app / "build.gradle"
+          ns = "{http://schemas.android.com/apk/res/android}"
+          classes = {
+              "main.java.net.osmand.osmandapidemo.MainActivity",
+              "main.java.net.osmand.osmandapidemo.ProductionReviewActivity",
+              "main.java.net.osmand.osmandapidemo.ProductionKnownGoodEditorActivity",
+          }
+          flags = "keyboard|keyboardHidden"
+          old_manifest = manifest.read_text()
+          old_tree = ET.fromstring(old_manifest)
+          assert {a.get(ns+"name") for a in old_tree.findall("./application/activity")} == classes
+          assert all(a.get(ns+"configChanges") is None for a in old_tree.findall("./application/activity"))
+          s = old_manifest
+          for activity in sorted(classes):
+              # Keep all existing manifest metadata, including exports and intent filters.
+              pattern = r'(<activity\b[^>]*\bandroid:name="' + re.escape(activity) + r'")'
+              s, n = re.subn(pattern, lambda m: m.group(1)+' android:configChanges="'+flags+'"', s)
+              assert n == 1, (activity, n)
+          new_tree = ET.fromstring(s)
+          for a in new_tree.findall("./application/activity"):
+              assert a.attrib.pop(ns+"configChanges") == flags
+          assert ET.tostring(old_tree) == ET.tostring(new_tree)
+          manifest.write_text(s)
+          
+          s = p.read_text()
+          def change(a, b):
+              global s
+              assert s.count(a) == 1, (a[:100], s.count(a))
+              s = s.replace(a, b, 1)
+          
+          # The inherited Activity handler covers the launcher, verifier and database editor.
+          # Do not dismiss, recreate, reopen, refit, approve, commit or return anything here.
+          # Android and AppCompat continue their normal configuration/view dispatch.
+          change("    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)", """    private var lastInputConfiguration = "not_initialized"
+              private fun inputConfiguration(c: android.content.res.Configuration): String =
+                  "keyboard=" + c.keyboard + " keyboardHidden=" + c.keyboardHidden +
+                      " hardKeyboardHidden=" + c.hardKeyboardHidden + " navigation=" + c.navigation +
+                      " navigationHidden=" + c.navigationHidden
+          
+              override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+                  val before = lastInputConfiguration
+                  super.onConfigurationChanged(newConfig)
+                  lastInputConfiguration = inputConfiguration(newConfig)
+                  routeDiag("keyboard lifecycle configurationChanged class=" + javaClass.simpleName +
+                      " before=[" + before + "] after=[" + lastInputConfiguration + "]")
+              }
+          
+              override fun onPause() {
+                  super.onPause()
+                  routeDiag("keyboard lifecycle pause class=" + javaClass.simpleName +
+                      " finishing=" + isFinishing + " changingConfigurations=" + isChangingConfigurations)
+              }
+          
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  lastInputConfiguration = inputConfiguration(resources.configuration)
+                  routeDiag("keyboard lifecycle create class=" + javaClass.simpleName +
+                      " recreated=" + (savedInstanceState != null) + " " + lastInputConfiguration)""")
+          change("    override fun onResume(){\n        super.onResume();checkResumeButton()",
+                 """    override fun onResume(){
+                  super.onResume();checkResumeButton()
+                  routeDiag("keyboard lifecycle resume class=" + javaClass.simpleName +
+                      " " + inputConfiguration(resources.configuration))""")
+          change("    override fun onDestroy() {\n        if(productionMode)productionDismissReason()",
+                 """    override fun onDestroy() {
+                  routeDiag("keyboard lifecycle destroy class=" + javaClass.simpleName +
+                      " finishing=" + isFinishing + " changingConfigurations=" + isChangingConfigurations)
+                  if(productionMode)productionDismissReason()""")
+          # Match the displayed launcher and activity title to the actual APK version.
+          assert s.count("15.6.39") == 2
+          s = s.replace("15.6.39", "15.6.41")
+          assert 'require(state == null) { "Review interrupted; start a fresh request" }' in s
+          p.write_text(s)
+          s = g.read_text()
+          assert s.count('versionName "15.6.40"') == 1
+          g.write_text(s.replace('versionName "15.6.40"', 'versionName "15.6.41"'))
+          print("15.6.41: all three activities handle keyboard changes; existing cleanup and interruption safeguards retained")
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -3525,6 +3615,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.40-verifier-reasons
+          name: osmand-location-manager-build-15.6.41-keyboard-lifecycle
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
