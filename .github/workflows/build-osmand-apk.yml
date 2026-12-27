@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -3252,6 +3252,54 @@ jobs:
           g.write_text(t.replace('"15.6.35"','"15.6.36"',1))
           print("15.6.36: live verifier quick layer controls, one keyboard-resizable zoomable ticket editor, same result contract.")
           REVIEWUIPY
+      - name: Fix live MassGIS visibility color matching
+        run: |
+          python3 - <<'MASSGISPY'
+          from pathlib import Path
+          root=Path("source/osmand-api-demo-master/OsmAnd-api-sample/app")
+          p=root/"src/main/java/net/osmand/osmandapidemo/MainActivity.kt"
+          s=p.read_text()
+          old='''        if(fromMap && !productionHistorical) {
+                      val orangeCount=reviewLivePoints(row).count { it.optString("color")=="#f5a23a" }
+                      val gisLabel=(if("#f5a23a" in reviewHidden) "○ MassGIS: OFF" else "● MassGIS: ON")+" ($orangeCount points)"
+                      val gis=control(gisLabel) {
+                          if(!reviewHidden.add("#f5a23a")) reviewHidden.remove("#f5a23a")
+                          reviewMap(row,reviewCustom,false)
+                      }
+                      reviewIndicator(gis,gisLabel,"#f5a23a")
+                  }'''
+          new='''        if(fromMap && !productionHistorical) {
+                      // The live Tasker producer labels its provider evidence "MassGIS <type> #<id>".
+                      // Use the actual candidate colors, not the separate editor's orange constant.
+                      val gisPoints=reviewLivePoints(row).filter { it.optString("label").startsWith("MassGIS ",ignoreCase=true) }
+                      val gisColors=gisPoints.map { it.getString("color") }.toSet()
+                      val gisCount=gisPoints.size
+                      val shownCount=gisPoints.count { it.getString("color") !in reviewHidden }
+                      val gisLabel=when {
+                          gisCount==0 -> "○ MassGIS: no candidates"
+                          shownCount==0 -> "○ MassGIS: OFF ($gisCount points)"
+                          shownCount==gisCount -> "● MassGIS: ON ($gisCount points)"
+                          else -> "● MassGIS: ON ($shownCount/$gisCount points)"
+                      }
+                      val gis=control(gisLabel) {
+                          if(gisColors.isNotEmpty()) {
+                              if(gisColors.any { it !in reviewHidden }) reviewHidden.addAll(gisColors)
+                              else reviewHidden.removeAll(gisColors)
+                              reviewMap(row,reviewCustom,false)
+                          }
+                      }
+                      reviewIndicator(gis,gisLabel,gisPoints.firstOrNull()?.getString("color") ?: "#F29B38")
+                  }'''
+          assert s.count(old)==1
+          s=s.replace(old,new,1)
+          assert s.count('15.6.36 Review Controls')==2
+          s=s.replace('15.6.36 Review Controls','15.6.37 MassGIS Visibility')
+          p.write_text(s)
+          g=root/'build.gradle';t=g.read_text()
+          assert t.count('"15.6.36"')==1
+          g.write_text(t.replace('"15.6.36"','"15.6.37"',1))
+          print("15.6.37: MassGIS direct toggle derives exact rendering color keys from live provider labels.")
+          MASSGISPY
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -3356,6 +3404,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.36-review-controls
+          name: osmand-location-manager-build-15.6.37-massgis-visibility
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
