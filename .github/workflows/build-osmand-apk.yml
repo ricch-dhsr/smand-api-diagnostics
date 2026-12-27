@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -2955,6 +2955,303 @@ jobs:
           g.write_text(t.replace('"15.6.34"','"15.6.35"',1))
           print("Address correction: capability-gated, live-only, returns text without coordinates")
           CORRECTIONPY
+      - name: Improve live ticket correction and marker controls
+        run: |
+          python3 - <<'REVIEWUIPY'
+          from pathlib import Path
+          root=Path("source/osmand-api-demo-master/OsmAnd-api-sample/app")
+          p=root/"src/main/java/net/osmand/osmandapidemo/MainActivity.kt"
+          s=p.read_text()
+          def change(a,b):
+           global s
+           assert s.count(a)==1,(a[:200],s.count(a))
+           s=s.replace(a,b,1)
+          # Direct layer controls; reuse the current session's marker state, and keep camera unchanged.
+          change('''        if(fromMap) control("Fit markers") { reviewMap(row,reviewCustom,true) }
+                  val kg=control(productionKnownLabel()) { productionKnownToggle(row,fromMap) }''','''        if(fromMap) control("Fit markers") { reviewMap(row,reviewCustom,true) }
+                  if(fromMap && !productionHistorical) {
+                      val orangeCount=reviewLivePoints(row).count { it.optString("color")=="#f5a23a" }
+                      val gisLabel=(if("#f5a23a" in reviewHidden) "○ MassGIS: OFF" else "● MassGIS: ON")+" ($orangeCount points)"
+                      val gis=control(gisLabel) {
+                          if(!reviewHidden.add("#f5a23a")) reviewHidden.remove("#f5a23a")
+                          reviewMap(row,reviewCustom,false)
+                      }
+                      reviewIndicator(gis,gisLabel,"#f5a23a")
+                  }
+                  val kg=control(productionKnownLabel()) { productionKnownToggle(row,fromMap) }''')
+          change('''        if(productionKnownPoints!=null) control("Nearby known-good locations") { productionKnownNearbyDialog(row,fromMap) }
+                  if(selected!=null) {''','''        if(productionKnownPoints!=null) control("Nearby known-good locations") { productionKnownNearbyDialog(row,fromMap) }
+                  if(fromMap && !productionHistorical) {
+                      control("Provider marker visibility") { productionMarkerVisibility(row) }
+                      control(if(reviewStack) "Stacking: ON" else "Stacking: OFF") { reviewStack=!reviewStack; reviewMap(row,reviewCustom,false) }
+                  }
+                  if(selected!=null) {''')
+          change('''        if(fromMap) {
+                      control("Provider marker visibility") { productionMarkerVisibility(row) }
+                      control(if(reviewStack) "Stacking: ON" else "Stacking: OFF") { reviewStack=!reviewStack; reviewMap(row,reviewCustom,false) }
+                      control("Review controls")''','''        if(fromMap) {
+                      if(productionHistorical) {
+                          control("Provider marker visibility") { productionMarkerVisibility(row) }
+                          control(if(reviewStack) "Stacking: ON" else "Stacking: OFF") { reviewStack=!reviewStack; reviewMap(row,reviewCustom,false) }
+                      }
+                      control("Review controls")''')
+          change('''        val total=productionKnownPoints?.size ?: 0
+                  return when(productionKnownState)''','''        val total=productionKnownPoints?.size ?: 0
+                  if(productionMode && !productionHistorical) return when(productionKnownState) {
+                      "not_supplied" -> "Known good: not supplied (update Tasker)"
+                      "ready" -> "● Known good: ON ($total loaded)"
+                      "loading" -> "● Known good: ON ($productionKnownVisible/$total loading)"
+                      "shown" -> "● Known good: ON ($total / $total shown)"
+                      "off" -> "○ Known good: OFF ($total)"
+                      else -> "Known-good layer failed — tap to retry"
+                  }
+                  return when(productionKnownState)''')
+          # Purple points supplied in a verification request may be in the provider layer too.
+          # Bind those to the same live known-good switch, without altering historical/editor behavior.
+          change('''        if(!productionKnownEnabled) {
+                      productionKnownRemove()
+                      productionKnownState="off"
+                  } else {
+                      productionKnownState="ready"
+                      if(fromMap) productionKnownSync()
+                  }
+                  productionKnownRefreshLabel()
+              }''','''        val live=productionMode && !productionHistorical
+                  if(live) {
+                      if(productionKnownEnabled) reviewHidden.remove(productionKnownColor)
+                      else reviewHidden.add(productionKnownColor)
+                  }
+                  if(!productionKnownEnabled) {
+                      productionKnownRemove()
+                      productionKnownState="off"
+                  } else {
+                      productionKnownState="ready"
+                      if(fromMap) productionKnownSync()
+                  }
+                  if(live && fromMap && reviewLivePoints(row).any { it.optString("color")==productionKnownColor }) {
+                      reviewMap(row,reviewCustom,false)
+                  }
+                  productionKnownRefreshLabel()
+              }''')
+          change('''        val groups=reviewLivePoints(row).groupBy { it.getString("color") }.entries.toList()
+                  val states=groups.map { it.key !in reviewHidden }.toBooleanArray()
+                  android.app.AlertDialog.Builder(this).setTitle("Provider marker visibility")''','''        val live=productionMode && !productionHistorical
+                  val groups=reviewLivePoints(row).filterNot { live && it.optString("color")==productionKnownColor }.groupBy { it.getString("color") }.entries.toList()
+                  val states=groups.map { it.key !in reviewHidden }.toBooleanArray()
+                  android.app.AlertDialog.Builder(this).setTitle("Provider marker visibility")''')
+          change('''            }.setNeutralButton("Show all") { _,_ -> reviewHidden.clear();reviewMap(row,reviewCustom,false) }
+                      .setNegativeButton("Cancel") { _,_ -> reviewMap(row,reviewCustom,false) }''','''            }.setNeutralButton("Show all") { _,_ ->
+                          reviewHidden.clear()
+                          if(live && !productionKnownEnabled) reviewHidden.add(productionKnownColor)
+                          reviewMap(row,reviewCustom,false)
+                      }.setNegativeButton("Cancel") { _,_ -> reviewMap(row,reviewCustom,false) }''')
+          change('''                if(!productionKnownEnabled) { productionKnownEnabled=true; productionKnownState="ready" }
+                          reviewMap(row,reviewCustom,false)''','''                if(!productionKnownEnabled) { productionKnownEnabled=true; productionKnownState="ready" }
+                          if(productionMode && !productionHistorical) reviewHidden.remove(productionKnownColor)
+                          reviewMap(row,reviewCustom,false)''')
+          # Replace only the correction-capable live viewer; keep older requests' normal photo dialog.
+          start=s.index('                val image=android.widget.ImageView(this).apply { adjustViewBounds=true; setImageBitmap(bitmap) }',s.index('    private fun productionViewTicket('))
+          end=s.index('    private fun productionPasteCoordinates(',start)
+          old=s[start:end]
+          assert 'productionCorrectAddress(row,dialog)' in old and 'corrected.any { it.isISOControl()' in old
+          s=s[:start]+'''                if(productionCanCorrect && row===productionRow) {
+                              productionTicketAndAddress(row,fromMap,bitmap,editAddress)
+                              return@runOnUiThread
+                          }
+                          val image=android.widget.ImageView(this).apply { adjustViewBounds=true; setImageBitmap(bitmap) }
+                          val dialog=android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(image).setPositiveButton("Back",null).create()
+                          dialog.setOnDismissListener { image.setImageDrawable(null); bitmap.recycle(); if(!productionFinished && fromMap) reviewMap(row,reviewCustom,false) }
+                          dialog.show()
+                      }
+                  }.start()
+              }
+          
+              private var productionTicketEditor:android.app.Dialog?=null
+          
+              // A single non-floating window resizes for the keyboard, leaving the ticket and field side-by-side.
+              private fun productionTicketAndAddress(row:org.json.JSONObject,fromMap:Boolean,bitmap:android.graphics.Bitmap,editAddress:Boolean) {
+                  if(productionFinished || !productionCanCorrect || row!==productionRow || productionTicket==null) {
+                      bitmap.recycle();return
+                  }
+                  val current=row.getString("address")
+                  val dialog=android.app.Dialog(this,android.R.style.Theme_Material_Light_NoActionBar)
+                  val ui=android.widget.LinearLayout(dialog.context).apply {
+                      orientation=1
+                      setBackgroundColor(android.graphics.Color.WHITE)
+                      isFocusableInTouchMode=true
+                  }
+                  val title=android.widget.TextView(dialog.context).apply {
+                      text=current; textSize=18f;setTextColor(0xff222222.toInt())
+                      setPadding(editorDp(14),editorDp(8),editorDp(14),editorDp(8))
+                  }
+                  ui.addView(title,android.widget.LinearLayout.LayoutParams(-1,-2))
+                  val landscape=resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                  val body=android.widget.LinearLayout(dialog.context).apply { orientation=if(landscape) 0 else 1;setBaselineAligned(false) }
+                  ui.addView(body,android.widget.LinearLayout.LayoutParams(-1,0,1f))
+                  val photoColumn=android.widget.LinearLayout(dialog.context).apply { orientation=1;setBackgroundColor(0xffe4e4e4.toInt()) }
+                  val photo=ProductionTicketPhoto(dialog.context,bitmap)
+                  photoColumn.addView(photo,android.widget.LinearLayout.LayoutParams(-1,0,1f))
+                  val photoButtons=android.widget.LinearLayout(dialog.context).apply {
+                      orientation=0;gravity=android.view.Gravity.CENTER;setPadding(editorDp(4),0,editorDp(4),0)
+                  }
+                  fun photoButton(label:String,action:()->Unit) {
+                      photoButtons.addView(android.widget.Button(dialog.context).apply {
+                          text=label;setAllCaps(false);minWidth=0;setPadding(editorDp(8),0,editorDp(8),0);setOnClickListener { action() }
+                      },android.widget.LinearLayout.LayoutParams(0,-2,1f))
+                  }
+                  photoButton("−") { photo.zoomBy(0.7f) }
+                  photoButton("Fit photo") { photo.resetPhoto() }
+                  photoButton("+") { photo.zoomBy(1.43f) }
+                  photoColumn.addView(photoButtons,android.widget.LinearLayout.LayoutParams(-1,-2))
+                  body.addView(photoColumn,if(landscape) android.widget.LinearLayout.LayoutParams(0,-1,3f) else android.widget.LinearLayout.LayoutParams(-1,0,3f))
+                  val editScroll=android.widget.ScrollView(dialog.context).apply { setFillViewport(true);visibility=android.view.View.GONE }
+                  val form=android.widget.LinearLayout(dialog.context).apply {
+                      orientation=1;setPadding(editorDp(16),editorDp(10),editorDp(16),editorDp(10))
+                  }
+                  editScroll.addView(form,android.widget.ScrollView.LayoutParams(-1,-2))
+                  form.addView(android.widget.TextView(dialog.context).apply { text="Correct address and reverify";textSize=19f;setTextColor(0xff222222.toInt()) })
+                  form.addView(android.widget.TextView(dialog.context).apply { text="Use the address on the original ticket. Pending coordinates will be discarded.";textSize=14f;setPadding(0,editorDp(8),0,editorDp(8)) })
+                  val field=android.widget.EditText(dialog.context).apply {
+                      inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                      setSingleLine(false); minLines=2;maxLines=4;setText(current);setSelection(current.length)
+                      hint="Complete ticket address";gravity=android.view.Gravity.TOP or android.view.Gravity.START
+                  }
+                  form.addView(field,android.widget.LinearLayout.LayoutParams(-1,-2))
+                  body.addView(editScroll,if(landscape) android.widget.LinearLayout.LayoutParams(0,-1,2f) else android.widget.LinearLayout.LayoutParams(-1,0,2f))
+                  val footer=android.widget.LinearLayout(dialog.context).apply {
+                      orientation=0;gravity=android.view.Gravity.END;setPadding(editorDp(8),0,editorDp(8),0)
+                  }
+                  val back=android.widget.Button(dialog.context).apply { text="Back";setOnClickListener { dialog.dismiss() } }
+                  val correct=android.widget.Button(dialog.context).apply { text="Correct address" }
+                  val reverify=android.widget.Button(dialog.context).apply { text="Reverify";visibility=android.view.View.GONE }
+                  footer.addView(back);footer.addView(correct);footer.addView(reverify)
+                  ui.addView(footer,android.widget.LinearLayout.LayoutParams(-1,-2))
+                  fun showEdit() {
+                      if(productionFinished || row!==productionRow) { dialog.dismiss();return }
+                      editScroll.visibility=android.view.View.VISIBLE
+                      back.text="Cancel";correct.visibility=android.view.View.GONE;reverify.visibility=android.view.View.VISIBLE
+                      ui.requestFocus() // show the whole ticket initially; the keyboard opens only when the field is tapped.
+                  }
+                  correct.setOnClickListener { showEdit() }
+                  reverify.setOnClickListener {
+                      val corrected=field.text.toString().trim()
+                      if(corrected.isEmpty() || corrected.length>1000 || corrected==current ||
+                          corrected.any { it.isISOControl() || it=='¥' || it=='•' || it.code==37 }) {
+                          field.error="Enter a changed, complete, single-line ticket address";return@setOnClickListener
+                      }
+                      if(productionFinished || row!==productionRow || !productionCanCorrect || productionTicket==null) { dialog.dismiss();return@setOnClickListener }
+                      (getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(field.windowToken,0)
+                      // The verified v1.4 text-only bridge is unchanged. Finish before dismissing to avoid reopening the map.
+                      productionFinish("correct_address","Operator corrected ticket text",correctedAddress=corrected)
+                  }
+                  dialog.setContentView(ui)
+                  dialog.setCanceledOnTouchOutside(false)
+                  dialog.setOnDismissListener {
+                      if(productionTicketEditor===dialog) productionTicketEditor=null
+                      photo.releasePhoto()
+                      if(!productionFinished && !isFinishing && !isDestroyed && fromMap) reviewMap(row,reviewCustom,false)
+                  }
+                  productionTicketEditor=dialog
+                  if(editAddress) showEdit()
+                  dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+                  ui.requestFocus()
+                  try {
+                      dialog.show()
+                      dialog.window?.setLayout(-1,-1)
+                  } catch(e:Exception) {
+                      productionTicketEditor=null
+                      photo.releasePhoto()
+                      Toast.makeText(this,"Could not open ticket editor",Toast.LENGTH_LONG).show()
+                      if(!productionFinished && fromMap) reviewMap(row,reviewCustom,false)
+                  }
+              }
+          
+              // Retain a bitmap-space center when the window resizes (including keyboard show/hide).
+              private class ProductionTicketPhoto(context:android.content.Context, private var photo:android.graphics.Bitmap?):android.view.View(context) {
+                  private var zoom=1f
+                  private var cx=(photo?.width ?: 0)/2f
+                  private var cy=(photo?.height ?: 0)/2f
+                  private var lastX=0f
+                  private var lastY=0f
+                  private var active=-1
+                  private val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                  private fun scale():Float {
+                      val b=photo ?: return 1f
+                      return minOf(width.toFloat()/b.width,height.toFloat()/b.height).coerceAtLeast(0.0001f)*zoom
+                  }
+                  private fun constrain() {
+                      val b=photo ?: return
+                      val s=scale()
+                      val halfX=width/(2*s);val halfY=height/(2*s)
+                      cx=if(halfX*2>=b.width) b.width/2f else cx.coerceIn(halfX,b.width-halfX)
+                      cy=if(halfY*2>=b.height) b.height/2f else cy.coerceIn(halfY,b.height-halfY)
+                  }
+                  fun resetPhoto() { val b=photo ?: return;zoom=1f;cx=b.width/2f;cy=b.height/2f;invalidate() }
+                  private fun zoomAt(factor:Float,x:Float,y:Float) {
+                      if(photo==null || width==0 || height==0 || !factor.isFinite() || factor<=0) return
+                      val before=scale()
+                      val px=cx+(x-width/2f)/before;val py=cy+(y-height/2f)/before
+                      zoom=(zoom*factor).coerceIn(1f,8f)
+                      val after=scale()
+                      cx=px-(x-width/2f)/after;cy=py-(y-height/2f)/after
+                      constrain();invalidate()
+                  }
+                  fun zoomBy(factor:Float) { zoomAt(factor,width/2f,height/2f) }
+                  private val scales=android.view.ScaleGestureDetector(context,object:android.view.ScaleGestureDetector.SimpleOnScaleGestureListener(){
+                      override fun onScale(detector:android.view.ScaleGestureDetector):Boolean { zoomAt(detector.scaleFactor,detector.focusX,detector.focusY);return true }
+                  })
+                  private val taps=android.view.GestureDetector(context,object:android.view.GestureDetector.SimpleOnGestureListener(){
+                      override fun onDown(e:android.view.MotionEvent)=true
+                      override fun onDoubleTap(e:android.view.MotionEvent):Boolean { if(zoom>1.1f) resetPhoto() else zoomAt(2.5f,e.x,e.y);return true }
+                  })
+                  override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) { super.onSizeChanged(w,h,oldw,oldh);constrain() }
+                  override fun onDraw(canvas:android.graphics.Canvas) {
+                      super.onDraw(canvas)
+                      val b=photo ?: return
+                      if(b.isRecycled || width==0 || height==0) return
+                      val s=scale();val left=width/2f-cx*s;val top=height/2f-cy*s
+                      canvas.drawBitmap(b,null,android.graphics.RectF(left,top,left+b.width*s,top+b.height*s),paint)
+                  }
+                  override fun performClick():Boolean { super.performClick();return true }
+                  override fun onTouchEvent(e:android.view.MotionEvent):Boolean {
+                      if(photo==null)return false
+                      scales.onTouchEvent(e);taps.onTouchEvent(e)
+                      when(e.actionMasked) {
+                          android.view.MotionEvent.ACTION_DOWN -> { active=e.getPointerId(0);lastX=e.x;lastY=e.y;parent?.requestDisallowInterceptTouchEvent(true) }
+                          android.view.MotionEvent.ACTION_MOVE -> {
+                              val i=e.findPointerIndex(active)
+                              if(i>=0) {
+                                  val x=e.getX(i);val y=e.getY(i)
+                                  if(!scales.isInProgress && e.pointerCount==1) { val s=scale();cx-=(x-lastX)/s;cy-=(y-lastY)/s;constrain();invalidate() }
+                                  lastX=x;lastY=y
+                              }
+                          }
+                          android.view.MotionEvent.ACTION_POINTER_UP -> {
+                              val i=if(e.actionIndex==0) 1 else 0
+                              if(i<e.pointerCount) { active=e.getPointerId(i);lastX=e.getX(i);lastY=e.getY(i) }
+                          }
+                          android.view.MotionEvent.ACTION_UP,android.view.MotionEvent.ACTION_CANCEL -> { active=-1;parent?.requestDisallowInterceptTouchEvent(false);if(e.actionMasked==android.view.MotionEvent.ACTION_UP)performClick() }
+                      }
+                      return true
+                  }
+                  fun releasePhoto() { val b=photo;photo=null;if(b!=null&&!b.isRecycled)b.recycle();invalidate() }
+              }
+          
+          '''+s[end:]
+          # Dismiss editor on result or timeout without reviving the map; productionFinished already set.
+          change('''    internal fun productionCleanup() {
+                  productionHandler.removeCallbacksAndMessages(null)''','''    internal fun productionCleanup() {
+                  productionTicketEditor?.let { try { it.dismiss() } catch(_:Exception) {} }
+                  productionTicketEditor=null
+                  productionHandler.removeCallbacksAndMessages(null)''')
+          assert s.count('15.6.35 Address Correction')==2
+          s=s.replace('15.6.35 Address Correction','15.6.36 Review Controls')
+          p.write_text(s)
+          g=root/'build.gradle';t=g.read_text()
+          assert t.count('"15.6.35"')==1
+          g.write_text(t.replace('"15.6.35"','"15.6.36"',1))
+          print("15.6.36: live verifier quick layer controls, one keyboard-resizable zoomable ticket editor, same result contract.")
+          REVIEWUIPY
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -3059,6 +3356,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.35-address-correction
+          name: osmand-location-manager-build-15.6.36-review-controls
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
