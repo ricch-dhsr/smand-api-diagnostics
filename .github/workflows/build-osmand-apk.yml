@@ -3108,7 +3108,7 @@ jobs:
                   val form=android.widget.LinearLayout(dialog.context).apply {
                       orientation=1;setPadding(editorDp(16),editorDp(10),editorDp(16),editorDp(10))
                   }
-                  editScroll.addView(form,android.widget.ScrollView.LayoutParams(-1,-2))
+                  editScroll.addView(form,android.widget.FrameLayout.LayoutParams(-1,-2))
                   form.addView(android.widget.TextView(dialog.context).apply { text="Correct address and reverify";textSize=19f;setTextColor(0xff222222.toInt()) })
                   form.addView(android.widget.TextView(dialog.context).apply { text="Use the address on the original ticket. Pending coordinates will be discarded.";textSize=14f;setPadding(0,editorDp(8),0,editorDp(8)) })
                   val field=android.widget.EditText(dialog.context).apply {
