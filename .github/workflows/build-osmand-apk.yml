@@ -3416,113 +3416,7 @@ jobs:
           p.write_text(s)
           g=p.parents[6]/'build.gradle'
           s=g.read_text()
-          s,n=re.subn(r'(?m)^(\s*)versionName[^\n]*        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Test Tasker route-ticket resolver
-        run: python3 integration/manual-review/test_ticket_resolver.py
-      - name: Test Initial Save manual transaction
-        run: python3 integration/manual-review/initial-save/test_manual_integration.py
-      - name: Test editor identity and explicit queue isolation
-        run: |
-          set -euo pipefail
-          D="$(mktemp -d)"
-          cat > "$D/EditorIdentityCheck.java" <<'JAVA'
-          package main.java.net.osmand.osmandapidemo;
-          import java.util.*;
-          public class EditorIdentityCheck {
-            public static void main(String[] args) {
-              NativeEditorIdentity n = new NativeEditorIdentity(new HashMap<String,List<String>>(),Arrays.asList("orange","athol"));
-              String[][] tests = {{"12 Jeri Drive, Athol, MA 01331","daniel:12"},{"519 East River Street Lot 34, Orange, MA 01364","leisure:34"},{"113 New Athol Road Unit 56, Orange, MA 01364","pioneer:56"},{"56 Pioneer Place, Orange, MA 01364","pioneer:56"},{"42 Example Road, Orange, MA 01364",""}};
-              for(String[] t: tests) if(!n.park(t[0]).equals(t[1])) throw new AssertionError("Park identity regression");
-              System.out.println("Park identity tests passed");
-            }
-          }
-          JAVA
-          javac -d "$D" integration/native-editor/NativeEditorIdentity.java "$D/EditorIdentityCheck.java"
-          java -cp "$D" main.java.net.osmand.osmandapidemo.EditorIdentityCheck
-          python3 - <<'PY'
-          from pathlib import Path
-          s=Path("integration/native-editor/NativeEditorMembers.kt").read_text()
-          import re
-          writes=re.findall(r"^\s*(?:private var )?editorQueue\s*=.*$",s,re.M)
-          assert len(writes)==3,writes
-          assert "editorQueue=entries.map" not in s
-          assert 'getSharedPreferences("native_editor_intentional_queue_v2"' in s
-          assert "editorSetQueue" in s and "Open list" in s
-          print("Three queue assignments only: initialization, explicit persisted load, and explicit writer")
-          PY
-      - name: Test full known-good snapshot and stacking
-        run: python3 integration/manual-review/known-good/test_known_good_snapshot.py
-      - name: Test Tasker snapshot writer and manual transaction
-        run: |
-          python3 integration/manual-review/known-good/test_known_good_tasker.py
-          python3 integration/manual-review/initial-save/test_manual_integration.py integration/manual-review/initial-save/Initial_Save_Manual_Integration_v1.0-pre5.java.txt
-      - name: Test fresh Gemini OCR handoff and guarded transaction
-        run: |
-          python3 integration/manual-review/fresh-ai/test_fresh_ai_pairing.py
-          python3 integration/manual-review/initial-save/test_manual_integration.py integration/manual-review/fresh-ai/Initial_Save_AI_Integration_v1.0-pre6.java.txt
-      - name: Cache Gradle dependencies
-        uses: gradle/actions/setup-gradle@v4
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: ''
-      - name: Restore permanent debug signing key
-        env:
-          KEYSTORE: ${{ secrets.LOCATION_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE" ]; then
-            echo "::error::Set LOCATION_KEYSTORE_BASE64 before building"
-            exit 1
-          fi
-          set -euo pipefail
-          umask 077
-          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/location-signing.keystore"
-          expected=53adc0c24c88e0b25ef0c4c6ec0cb444f2b7dc5ce0671c70d0433beb7c3b8b97
-          actual=$(keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/location-signing.keystore" -storepass android | sha256sum | cut -d' ' -f1)
-          echo "Permanent certificate SHA-256: $actual"
-          test "$actual" = "$expected" || { echo "::error::Permanent keystore certificate mismatch"; exit 1; }
-          echo "LOCATION_SIGNING_STORE=$RUNNER_TEMP/location-signing.keystore" >> "$GITHUB_ENV"
-          python3 - <<'PYCODE'
-          from pathlib import Path
-          g=Path('source/osmand-api-demo-master/OsmAnd-api-sample/app/build.gradle')
-          if not g.exists(): g=g.with_suffix('.gradle.kts')
-          assert g.exists()
-          with g.open('a') as f:
-              if g.suffix == '.kts':
-                  f.write('\nandroid { signingConfigs { create("locationPermanent") { storeFile = file(System.getenv("LOCATION_SIGNING_STORE")); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android" } }; buildTypes { getByName("debug") { signingConfig = signingConfigs.getByName("locationPermanent") } } }\n')
-              else:
-                  f.write('\nandroid { signingConfigs { locationPermanent { storeFile file(System.getenv("LOCATION_SIGNING_STORE")); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }; buildTypes { debug { signingConfig signingConfigs.locationPermanent } } }\n')
-          PYCODE
-      - name: Build debug APK
-        run: |
-          cd source/osmand-api-demo-master/OsmAnd-api-sample
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
-      - name: Verify final APK signing certificate
-        run: |
-          set -euo pipefail
-          expected=53adc0c24c88e0b25ef0c4c6ec0cb444f2b7dc5ce0671c70d0433beb7c3b8b97
-          signer=$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -1)
-          test -n "$signer"
-          mapfile -t apks < <(find source -path '*/build/outputs/apk/debug/*.apk' -type f)
-          test "${#apks[@]}" -gt 0
-          for apk in "${apks[@]}"; do
-            report=$("$signer" verify --print-certs "$apk")
-            echo "$report"
-            digests=$(printf '%s\n' "$report" | sed -nE 's/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest: ([[:xdigit:]]{64})$/\4/p' | tr '[:upper:]' '[:lower:]' | sort -u)
-            test "$digests" = "$expected" || { echo "::error::APK signing certificate mismatch or unrecognized output"; exit 1; }
-            echo "Verified permanent APK certificate: $digests"
-          done
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: osmand-location-manager-build-15.6.40-verifier-reasons
-          path: source/**/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-,r'\g<1>versionName "15.6.40"',s)
+          s,n=re.subn(r'(?m)^(\s*)versionName[^\n]*$',r'\g<1>versionName "15.6.40"',s)
           assert n==1
           g.write_text(s)
           print("15.6.40 verifier rejection dialog + menu row applied")
@@ -3631,6 +3525,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.39-verifier-lifecycle
+          name: osmand-location-manager-build-15.6.40-verifier-reasons
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
