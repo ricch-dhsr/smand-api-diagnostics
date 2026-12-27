@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -2880,6 +2880,81 @@ jobs:
           PY
       - name: Integrate isolated known-good database editor
         run: python3 integration/native-editor/production_editor.py
+      - name: Add live ticket address correction
+        run: |
+          python3 - <<'CORRECTIONPY'
+          from pathlib import Path
+          root=Path("source/osmand-api-demo-master/OsmAnd-api-sample/app")
+          p=root/"src/main/java/net/osmand/osmandapidemo/MainActivity.kt"
+          s=p.read_text()
+          def change(a,b):
+           global s
+           assert s.count(a)==1, (a[:200],s.count(a))
+           s=s.replace(a,b,1)
+          change('    private fun productionControls(row:', '''    // Offered only for a fresh live Tasker request that understands correction results.
+              private val productionCanCorrect get() = !productionHistorical && intent.getBooleanExtra("allow_address_correction",false)
+          
+              private fun productionControls(row:''')
+          change('        else control("View Ticket") { productionViewTicket(row,fromMap) }',
+          '''        else {
+                      control("View Ticket") { productionViewTicket(row,fromMap) }
+                      if(productionCanCorrect) control("Correct address and reverify") { productionViewTicket(row,fromMap,true) }
+                  }''')
+          change('private fun productionViewTicket(row:org.json.JSONObject,fromMap:Boolean) {',
+                 'private fun productionViewTicket(row:org.json.JSONObject,fromMap:Boolean,editAddress:Boolean=false) {')
+          change('''                val dialog=android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(image).setPositiveButton("Back",null).create()
+                          dialog.setOnDismissListener { image.setImageDrawable(null); bitmap.recycle(); if(!productionFinished && fromMap) reviewMap(row,reviewCustom,false) }
+                          dialog.show()''','''                val builder=android.app.AlertDialog.Builder(this).setTitle(row.getString("address")).setView(image).setPositiveButton("Back",null)
+                          if(productionCanCorrect) builder.setNeutralButton("Correct address",null)
+                          val dialog=builder.create()
+                          dialog.setOnDismissListener { image.setImageDrawable(null); bitmap.recycle(); if(!productionFinished && fromMap) reviewMap(row,reviewCustom,false) }
+                          dialog.show()
+                          if(productionCanCorrect) {
+                              dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener { productionCorrectAddress(row,dialog) }
+                              if(editAddress) productionCorrectAddress(row,dialog)
+                          }''')
+          change('    private fun productionPasteCoordinates(row:', '''    private fun productionCorrectAddress(row:org.json.JSONObject,ticketDialog:android.app.AlertDialog) {
+                  if(!productionCanCorrect || productionFinished || row !== productionRow || productionTicket==null) return
+                  val current=row.getString("address")
+                  val field=android.widget.EditText(this).apply {
+                      setSingleLine(true)
+                      setText(current)
+                      setSelection(current.length)
+                      inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS
+                  }
+                  val body=android.widget.LinearLayout(this).apply { orientation=1; setPadding(20,12,20,12) }
+                  body.addView(android.widget.TextView(this).apply { text="Correct only the address shown on the original ticket. Any pending coordinates will be discarded; Tasker will verify the corrected address again." })
+                  body.addView(field)
+                  val d=android.app.AlertDialog.Builder(this).setTitle("Correct address and reverify").setView(body)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Reverify",null).create()
+                  d.show()
+                  d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                      val corrected=field.text.toString().trim()
+                      if(corrected.isEmpty() || corrected.length>1000 || corrected==current ||
+                          corrected.any { it.isISOControl() || it=='¥' || it=='•' || it.code==37 }) {
+                          field.error="Enter a changed, complete, single-line ticket address";return@setOnClickListener
+                      }
+                      if(productionFinished || row !== productionRow) { d.dismiss();return@setOnClickListener }
+                      d.dismiss()
+                      productionFinish("correct_address","Operator corrected ticket text",correctedAddress=corrected)
+                      ticketDialog.dismiss()
+                  }
+              }
+          
+              private fun productionPasteCoordinates(row:''')
+          change('internal fun productionFinish(status:String, reason:String, chosen:org.json.JSONObject?=null) {',
+                 'internal fun productionFinish(status:String, reason:String, chosen:org.json.JSONObject?=null, correctedAddress:String?=null) {')
+          change('''        // RESULT_OK means a structured response was delivered, not coordinate approval.''','''        if(status=="correct_address" && productionCanCorrect && correctedAddress!=null)
+                      answer.putExtra("corrected_address",correctedAddress)
+                  // RESULT_OK means a structured response was delivered, not coordinate approval.''')
+          assert s.count('15.6.34 Known Good Editor')==2
+          s=s.replace('15.6.34 Known Good Editor','15.6.35 Address Correction')
+          p.write_text(s)
+          g=root/'build.gradle';t=g.read_text()
+          assert t.count('"15.6.34"')==1
+          g.write_text(t.replace('"15.6.34"','"15.6.35"',1))
+          print("Address correction: capability-gated, live-only, returns text without coordinates")
+          CORRECTIONPY
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -2984,6 +3059,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.33-known-good-editor-production
+          name: osmand-location-manager-build-15.6.35-address-correction
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
