@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542, office-search-center-v1543]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -3576,6 +3576,70 @@ jobs:
           g.write_text(s.replace('versionName "15.6.41"','versionName "15.6.42"'))
           print("15.6.42: guarded editor root Back and initial reason cancellation verified; keyboard, result and timeout protections retained")
           PYCODE
+      - name: Focus explicitly selected offline OsmAnd search marker
+        run: |
+          python3 - source <<'PYCODE'
+          from pathlib import Path
+          import sys
+          root=Path(sys.argv[1])
+          app=root/"osmand-api-demo-master/OsmAnd-api-sample/app"
+          p=app/"src/main/java/net/osmand/osmandapidemo/MainActivity.kt"
+          g=app/"build.gradle"
+          s=p.read_text()
+          def change(old,new):
+              global s
+              assert s.count(old)==1,(old[:110],s.count(old))
+              s=s.replace(old,new,1)
+          
+          # Only explicit offline search selections request the exact selected marker.
+          # Keep the existing delayed overlay/row guard, ordinary fit, and no-recenter behavior.
+          change('private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null, recenter: Boolean = true) {',
+                 'private fun reviewMap(row: org.json.JSONObject, custom: org.json.JSONObject? = null, recenter: Boolean = true, focusSelected: Boolean = false) {')
+          change('''            if(recenter) {
+                          val fitCandidates=if(editorMode) visible.filterNot { it.optBoolean("editor_nearby_massgis") } else visible''',
+                 '''            if(focusSelected && custom!=null) {
+                          val lat=custom.getDouble("lat"); val lon=custom.getDouble("lon")
+                          if(productionMode || editorMode) productionCamera=Triple(lat,lon,19)
+                          else { returnToOsmandMap(); aidl.setMapLocation(lat,lon,19,0f,true) }
+                      } else if(recenter) {
+                          val fitCandidates=if(editorMode) visible.filterNot { it.optBoolean("editor_nearby_massgis") } else visible''')
+          change('routeDiag("production review camera centered="+centered)',
+                 'routeDiag("production review camera centered="+centered+(if(focusSelected) " reason=osmand_search_selection zoom="+camera.third else ""))')
+          change('editorShow(row,org.json.JSONObject(pt.toString()).put("color","#df4040"),false)',
+                 'editorShow(row,org.json.JSONObject(pt.toString()).put("color","#df4040"),false,focusSelected=true)')
+          change('''                    reviewMap(row,chosen,false)
+                          }.setNegativeButton("Return to map")''',
+                 '''                    reviewMap(row,chosen,false,focusSelected=true)
+                          }.setNegativeButton("Return to map")''')
+          change('private fun editorShow(row:org.json.JSONObject,selected:org.json.JSONObject?=null,fit:Boolean=true){',
+                 'private fun editorShow(row:org.json.JSONObject,selected:org.json.JSONObject?=null,fit:Boolean=true,focusSelected:Boolean=false){')
+          change('reviewMap(row,selected,fit)', 'reviewMap(row,selected,fit,focusSelected)')
+          assert s.count("15.6.42")==2
+          s=s.replace("15.6.42","15.6.43")
+          
+          # Scope checks: only the two explicitly selected results opt in. Cancellation,
+          # empty/error return, manual picker, and ordinary provider redraw stay unmodified.
+          assert s.count("focusSelected=true")==2
+          assert s.count("focusSelected") == 7, s.count("focusSelected")
+          start=s.index("    private fun productionOfflineSearch(")
+          end=s.index("    private fun productionMarkerVisibility(",start)
+          search=s[start:end]
+          assert search.count("focusSelected=true")==2
+          assert 'setNegativeButton("Return to map") { _,_ -> reviewMap(row,reviewCustom,false) }' in search
+          assert 'setOnCancelListener { if(!productionFinished)reviewMap(row,reviewCustom,false) }' in search
+          assert '{editorShow(row,reviewCustom,false)}' in search
+          assert 'setPositiveButton("Return to map") { _,_ -> reviewMap(row,reviewCustom,false) }' in search
+          assert 'returnToOsmandMap(); reviewMap(row,chosen,false)' in s
+          assert 'reviewOverlay===overlay && reviewActive===row && pickerRow==null' in s
+          assert 'productionHandler.postDelayed(productionTimeout,900000L)' in s
+          assert 'office editor root back' in s and 'office verifier initial reason cancelled by operator' in s
+          assert 'override fun onConfigurationChanged(newConfig: android.content.res.Configuration)' in s
+          p.write_text(s)
+          gradle=g.read_text()
+          assert gradle.count('versionName "15.6.42"')==1
+          g.write_text(gradle.replace('versionName "15.6.42"','versionName "15.6.43"'))
+          print("15.6.43: explicit offline search selections focus at zoom 19, cancellation/ordinary redraw and existing lifecycle protections unchanged")
+          PYCODE
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -3680,6 +3744,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.42-editor-cancel
+          name: osmand-location-manager-build-15.6.43-search-center
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
