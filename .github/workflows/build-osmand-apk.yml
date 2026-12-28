@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542, office-search-center-v1543, office-context-menu-v1544]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542, office-search-center-v1543, office-context-menu-v1544, office-verifier-browse-v1545]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -3642,11 +3642,18 @@ jobs:
           PYCODE
       - name: Restore contextual known-good management (15.6.44)
         run: python3 integration/native-editor/context_verifier.py
+      - name: Restore verifier nearby-address and candidate browsing (15.6.45)
+        run: python3 integration/native-editor/verifier_browse.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test verifier MassGIS display association
+        run: |
+          D="$(mktemp -d)"
+          javac -d "$D" integration/native-editor/VerifierBrowseRules.java
+          java -cp "$D" main.java.net.osmand.osmandapidemo.VerifierBrowseRules
       - name: Test Tasker route-ticket resolver
         run: python3 integration/manual-review/test_ticket_resolver.py
       - name: Test Initial Save manual transaction
@@ -3746,6 +3753,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: osmand-location-manager-build-15.6.44-contextual-known-good
+          name: osmand-location-manager-build-15.6.45-verifier-browse
           path: source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
