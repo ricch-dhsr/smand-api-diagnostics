@@ -37,6 +37,7 @@ rep('''    private fun productionKnownRemember(layer:String,add:Boolean) {''',''
 rep('''        prefs.edit().putStringSet(productionKnownRegistryKey,ids.filter { it.startsWith("production_known_") }.toSet()).commit()''','''        return prefs.edit().putStringSet(productionKnownRegistryKey,ids.filter { it.startsWith("production_known_") }.toSet()).commit()''')
 rep('''    private fun productionKnownRemove() {
         if(editorMode) editorRemoveKnownContextButtons()
+        if(productionMode)productionBrowseRemoveKnown()
         productionKnownGeneration++
         val helper=mAidlHelper
         for(layer in productionKnownLayers.toList()) {
@@ -49,6 +50,7 @@ rep('''    private fun productionKnownRemove() {
         try { helper?.refreshMap() } catch(_:Exception) {}
     }''','''    private fun productionKnownRemove():Boolean {
         if(editorMode) editorRemoveKnownContextButtons()
+        if(productionMode)productionBrowseRemoveKnown()
         productionKnownGeneration++
         val helper=mAidlHelper
         if(editorMode) {

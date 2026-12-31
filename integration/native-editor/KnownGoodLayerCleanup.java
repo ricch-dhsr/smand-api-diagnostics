@@ -60,7 +60,7 @@ final class KnownGoodLayerCleanup {
                     ++acknowledged;
                     if (ops.forget(id)) pending.remove(id);
                 }
-            } catch (RuntimeException failure) {
+            } catch (Exception failure) {
                 // Keep recorded ID for later retry. Do not infer absence.
             }
         }
