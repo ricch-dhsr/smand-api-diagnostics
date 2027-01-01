@@ -2,7 +2,7 @@ name: Build OsmAnd API Demo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542, office-search-center-v1543, office-context-menu-v1544, office-verifier-browse-v1545, office-selection-edit-v1546, office-master-menu-v1547, office-editor-handoff-v1548, office-known-good-layer-recovery-v1549]
+    branches: [main, office-picker-v058, office-production-manual-review-v01, office-production-manual-review-v02, office-legacy-migration-v01, office-known-good-editor-v01, office-known-good-editor-production-v01, office-address-correction-v14, office-review-controls-v1536, office-review-massgis-v1537, office-editor-maintenance-v1538, office-verifier-lifecycle-v1539, office-verifier-reasons-v1540, office-keyboard-lifecycle-v1541, office-editor-cancel-v1542, office-search-center-v1543, office-context-menu-v1544, office-verifier-browse-v1545, office-selection-edit-v1546, office-master-menu-v1547, office-editor-handoff-v1548, office-known-good-layer-recovery-v1549, office-alternate-alias-count-v1550]
     paths:
       - '.github/workflows/build-osmand-apk.yml'
       - '.github/workflows/osmand-api-demo-diagnostics-v1.zip'
@@ -3652,6 +3652,8 @@ jobs:
         run: python3 integration/native-editor/editor_handoff.py
       - name: Recover editor-owned abandoned known-good layers
         run: python3 integration/native-editor/known_good_layer_recovery.py
+      - name: Apply alternate-alias display count fix (15.6.50)
+        run: python3 integration/native-editor/alternate_alias_count.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
