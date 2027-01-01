@@ -189,6 +189,13 @@ rep('''        val final=rows(db).associateBy{it.id}
         }
         val final=rows(db).associateBy{it.id}
         for((id,v) in before)''')
+# Identify a chosen historical edit by the exact record, not the latest global record.
+rep('    @Synchronized fun undoLatest(expected:HistoryItem)', """    @Synchronized fun undoCandidate(raw:String):HistoryItem?=open().use{db->
+        val history=historyRows(db)
+        val item=history.firstOrNull{it.record.toString()==raw}?:return@use null
+        if(undoEligible(item.record)&&history.none{it.record.optString("action")=="undo edit history #"+item.id})item else null
+    }
+    @Synchronized fun undoLatest(expected:HistoryItem)""")
 # Shared MassGIS points are legal; undo should not enforce exclusivity.
 rep('''                check(scalar(db,"SELECT count(*) FROM location_massgis_links WHERE massgis_id=? AND location_id<>?",arrayOf(link.toString(),id.toString()))=="0"){"MassGIS link is now used by another location"}
 ''','')
@@ -217,7 +224,7 @@ rep('onFailure={editorAlert(it.message?:"Edit failed")})','''onFailure={err->
                             .setNegativeButton("Cancel"){_,_->editorReturn()}
                             .setPositiveButton("Override and save"){_,_->editorAction(action,authorized+err.token,after)}
                             .setOnCancelListener{editorReturn()}.create()
-                        dialog.show()
+                        editorTrackPendingDialog(dialog);dialog.show()
                     }else editorAlert("Edit not confirmed as saved: "+(err.message?:"Edit failed"))
                 })''')
 # Existing direct reviewed-selection UI becomes an ordinary confirmation followed by store policy warnings.
@@ -252,6 +259,32 @@ rep('''        productionForeground()
                 .setPositiveButton("Override and approve"){_,_->if(reviewCustom===chosen&&!productionFinished&&row===productionRow)productionFinish("approved","operator_authorized_outside_service_region",chosen)}.show()
         }else productionFinish("approved","",chosen)''')
 s=s.replace("Invalid service-region coordinates","Invalid geographic coordinates").replace("Enter valid service-region decimal coordinates","Enter valid geographic decimal coordinates")
+# Allow a selected older eligible edit from either history list, after exact snapshot checks.
+rep('    private fun editorLocationHistory(e:NativeEditorStore.Entry){', """    private fun editorHistoryDetail(raw:String){
+        editorForeground()
+        val h=editorStore.undoCandidate(raw)
+        val message=productionReadableHistory(raw)+"\\n\\nFull evidence:\\n"+runCatching{org.json.JSONObject(raw).toString(2)}.getOrDefault(raw)
+        val b=android.app.AlertDialog.Builder(this).setTitle("Location edit history").setMessage(message)
+            .setNegativeButton("Back"){_,_->editorReturn()}.setOnCancelListener{editorReturn()}
+        if(h!=null)b.setPositiveButton("Undo this edit"){_,_->editorUndo(h)}
+        val dialog=b.create();if(h!=null)editorTrackPendingDialog(dialog);dialog.show()
+    }
+    private fun editorLocationHistory(e:NativeEditorStore.Entry){""")
+rep('editorAlert(productionReadableHistory(raw)+"\\n\\nFull evidence:\\n"+runCatching{org.json.JSONObject(raw).toString(2)}.getOrDefault(raw))','editorHistoryDetail(raw)',2)
+rep('editorConfirm("Undo latest edit",','editorConfirm("Undo selected edit",')
+# Keep the established editor handoff lifecycle, and expose the authorization summary.
+rep('        if(j.has("evidence"))out.append', """        val approvals=j.optJSONArray("operator_authorizations")
+        if(approvals!=null&&approvals.length()>0){
+            out.append("\\n\\nOperator-authorized overrides:")
+            for(i in 0 until approvals.length())out.append("\\n").append(approvals.optString(i))
+        }
+        if(j.has("dependent_before"))out.append("\\nPrevious dependent records archived in full edit evidence.")
+        if(j.has("evidence"))out.append""")
+s=s.replace("Later edits, reused IDs, alias conflicts or changed evidence prevent recovery.", "Only changes to affected records, reused IDs, conflicting identities or changed evidence prevent recovery.")
+# On the real build, change both visible version labels as well as versionName.
+if g:
+    assert s.count("15.6.50")==2
+    s=s.replace("15.6.50","15.6.51")
 # Version change applied after all earlier build patches.
 m.write_text(s)
 if g:
