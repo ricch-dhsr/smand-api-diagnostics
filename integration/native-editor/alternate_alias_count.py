@@ -34,7 +34,6 @@ p.write_text(s.replace("15.6.49","15.6.50"))
 gradle=g.read_text()
 assert gradle.count('versionName "15.6.49"')==1
 gradle=gradle.replace('versionName "15.6.49"','versionName "15.6.50"')
-gradle,n=re.subn(r'(?m)^(\\s*versionCode\\s+)(?:100)\\s*$',r'\\g<1>101',gradle)
-assert n==1, "Expected existing versionCode 100"
+# Keep the established versionCode unchanged for the in-place update.
 g.write_text(gradle)
 print("15.6.50: primary excluded from",changed,"alias displays; search and identity unchanged")
